@@ -1,13 +1,16 @@
 """Project persistence contracts: one database, scoped data, short atomic writes."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 import shutil
 import sqlite3
 import tempfile
 import unittest
+from unittest import mock
 
 from modules.storage import (address, initialize_project, save_json, read_json,
-                             save_text, read_text, DatabaseLog, read_log, StorageError)
+                             save_text, read_text, DatabaseLog, read_log,
+                             SqliteProjectStore, StorageError)
 from modules.task_cache import SqliteResultCache
 
 
@@ -66,3 +69,121 @@ class ProjectStorageTests(unittest.TestCase):
             save_json(before/'arrangement/draft.json', {'text':'保留编辑'})
             shutil.move(str(Path(directory)/'before'), str(Path(directory)/'after'))
             self.assertEqual(read_json(Path(directory)/'after/generated/assets/track/arrangement/draft.json'), {'text':'保留编辑'})
+
+    def test_connect_does_not_reexecute_journal_mode_wal_once_enabled(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = initialize_project(directory)
+            executed: list[str] = []
+            real_connect = sqlite3.connect
+
+            class _ConnectionProxy:
+                def __init__(self, inner):
+                    self._inner = inner
+
+                def execute(self, sql, *args, **kwargs):
+                    executed.append(sql)
+                    return self._inner.execute(sql, *args, **kwargs)
+
+                def __getattr__(self, item):
+                    return getattr(self._inner, item)
+
+                def __enter__(self):
+                    self._inner.__enter__()
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return self._inner.__exit__(exc_type, exc, tb)
+
+            with mock.patch("modules.storage.sqlite3.connect", side_effect=lambda *a, **kw: _ConnectionProxy(real_connect(*a, **kw))):
+                store.append_log("", "run.log", "line-1\n")
+                store.append_log("", "run.log", "line-2\n")
+
+            self.assertFalse(any("PRAGMA journal_mode=WAL" in sql for sql in executed))
+            self.assertEqual(store.read_log("", "run.log"), "line-1\nline-2\n")
+
+    def test_store_retries_transient_readonly_and_fails_fast_on_non_transient(self):
+        with tempfile.TemporaryDirectory() as directory:
+            initialize_project(directory)
+            sleeps: list[float] = []
+            store = SqliteProjectStore(Path(directory), retry_delays=(0.01, 0.02, 0.03), sleep=sleeps.append)
+            real_connect = SqliteProjectStore.connect
+            attempts = 0
+
+            @contextmanager
+            def flaky_connect(self_store):
+                nonlocal attempts
+                attempts += 1
+                if attempts <= 2:
+                    cause = sqlite3.OperationalError("attempt to write a readonly database")
+                    raise StorageError("transient") from cause
+                with real_connect(self_store) as conn:
+                    yield conn
+
+            with mock.patch.object(SqliteProjectStore, "connect", flaky_connect):
+                store.append_log("", "run.log", "recovered\n")
+
+            self.assertEqual(attempts, 3)
+            self.assertEqual(sleeps, [0.01, 0.02])
+            self.assertEqual(store.read_log("", "run.log"), "recovered\n")
+
+            non_transient_sleeps: list[float] = []
+            strict_store = SqliteProjectStore(Path(directory), retry_delays=(0.01, 0.02), sleep=non_transient_sleeps.append)
+            bad_attempts = 0
+
+            @contextmanager
+            def fatal_connect(_self_store):
+                nonlocal bad_attempts
+                bad_attempts += 1
+                cause = sqlite3.DatabaseError("database disk image is malformed")
+                raise StorageError("fatal") from cause
+                yield  # pragma: no cover
+
+            with mock.patch.object(SqliteProjectStore, "connect", fatal_connect):
+                with self.assertRaises(StorageError):
+                    strict_store.append_log("", "run.log", "never\n")
+
+            self.assertEqual(bad_attempts, 1)
+            self.assertEqual(non_transient_sleeps, [])
+
+    def test_database_log_batches_rapid_lines_and_retains_buffer_across_failed_flush(self):
+        with tempfile.TemporaryDirectory() as directory:
+            initialize_project(directory)
+            now = [10.0]
+            log_path = Path(directory) / "pipeline.log"
+
+            stream = DatabaseLog(log_path, flush_interval=0.5, flush_bytes=4096, clock=lambda: now[0])
+            with mock.patch.object(stream.target.store, "append_log", wraps=stream.target.store.append_log) as spy:
+                # First line flushes immediately so callers observe initial entries right away.
+                stream.write("start\n")
+                self.assertEqual(spy.call_count, 1)
+
+                # Rapid lines within flush_interval stay buffered.
+                now[0] = 10.1
+                stream.write("seg-1\n")
+                now[0] = 10.2
+                stream.write("seg-2\n")
+                self.assertEqual(spy.call_count, 1)
+
+                # Advancing past flush_interval batches buffered lines into one append_log call.
+                now[0] = 10.6
+                stream.write("seg-3\n")
+                self.assertEqual(spy.call_count, 2)
+                self.assertEqual(spy.call_args.args[2], "seg-1\nseg-2\nseg-3\n")
+
+                # Large bursts exceeding flush_bytes flush immediately without newline.
+                stream.write("x" * 4096)
+                self.assertEqual(spy.call_count, 3)
+
+            # Failed flush preserves buffered lines so a subsequent flush writes them in order.
+            with mock.patch.object(stream.target.store, "append_log", side_effect=StorageError("readonly")):
+                now[0] = 12.0
+                with self.assertRaises(StorageError):
+                    stream.write("during-lock-1\n")
+                now[0] = 12.1
+                stream.write("during-lock-2\n")
+
+            stream.close()
+            self.assertEqual(
+                read_log(stream.name),
+                "start\nseg-1\nseg-2\nseg-3\n" + ("x" * 4096) + "during-lock-1\nduring-lock-2\n",
+            )

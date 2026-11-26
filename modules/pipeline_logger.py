@@ -10,6 +10,8 @@ import json
 import sys
 import threading
 
+from .storage import StorageError
+
 
 class PipelineTee(io.TextIOBase):
     """Duplicate writes to both an original stream and a log file.
@@ -32,7 +34,12 @@ class PipelineTee(io.TextIOBase):
         # log from worker threads, so serialize both destinations to prevent
         # buffer corruption and invalid UTF-8 reaching the desktop pipe.
         with self._write_lock:
-            self._log.write(data)
+            try:
+                self._log.write(data)
+            except (OSError, ValueError, StorageError):
+                # Do not permanently disable _log on transient DB locks;
+                # buffered log entries can flush on subsequent writes/close.
+                pass
             if self._original_available:
                 try:
                     self._original.write(data)
@@ -44,7 +51,10 @@ class PipelineTee(io.TextIOBase):
 
     def flush(self):
         with self._write_lock:
-            self._log.flush()
+            try:
+                self._log.flush()
+            except (OSError, ValueError, StorageError):
+                pass
             if self._original_available:
                 try:
                     self._original.flush()
@@ -54,7 +64,10 @@ class PipelineTee(io.TextIOBase):
     def close(self):
         """Restore the original stream and close the log file."""
         with self._write_lock:
-            self._log.close()
+            try:
+                self._log.close()
+            except (OSError, ValueError, StorageError):
+                pass
         return self._original
 
 

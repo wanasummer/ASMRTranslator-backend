@@ -10,15 +10,41 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
+import threading
 import time
-from typing import Protocol
+from typing import Callable, Protocol, TypeVar
 from urllib.parse import quote, unquote
 
 GENERATED_DIRECTORY = "generated"
 DATABASE_NAME = "project.sqlite3"
 SCHEMA_VERSION = 1
+_DEFAULT_RETRY_DELAYS: tuple[float, ...] = (0.02, 0.05, 0.1, 0.2)
+_T = TypeVar("_T")
+_DATABASE_LOCKS_GUARD = threading.Lock()
+_DATABASE_LOCKS: dict[str, threading.RLock] = {}
+
+
+def _database_lock(path: Path) -> threading.RLock:
+    """Return the in-process lock associated with a project database path."""
+    resolved = str(path.resolve())
+    key = resolved.lower() if os.name == "nt" else resolved
+    with _DATABASE_LOCKS_GUARD:
+        lock = _DATABASE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _DATABASE_LOCKS[key] = lock
+        return lock
+
+
+def _is_transient_sqlite_error(error: sqlite3.Error) -> bool:
+    """Identify transient file-lock or Windows readonly-handle SQLite errors."""
+    if not isinstance(error, sqlite3.OperationalError):
+        return False
+    message = str(error).lower()
+    return any(token in message for token in ("readonly", "locked", "busy"))
 
 
 class StorageError(RuntimeError):
@@ -37,65 +63,118 @@ def encode_json(value) -> bytes:
 
 
 class SqliteProjectStore:
-    def __init__(self, root: Path):
+    def __init__(
+        self,
+        root: Path,
+        *,
+        retry_delays: tuple[float, ...] = _DEFAULT_RETRY_DELAYS,
+        sleep: Callable[[float], None] = time.sleep,
+    ):
         if root.is_symlink() or (root / DATABASE_NAME).is_symlink():
             raise StorageError("Project database cannot use filesystem links")
         self.root = root.resolve()
         self.path = self.root / DATABASE_NAME
+        self._retry_delays = retry_delays
+        self._sleep = sleep
 
     @contextmanager
     def connect(self):
-        self.root.mkdir(parents=True, exist_ok=True)
-        connection = None
-        try:
-            connection = sqlite3.connect(self.path, timeout=15)
-            connection.execute("PRAGMA foreign_keys=ON")
-            connection.execute("PRAGMA journal_mode=WAL")
-            connection.execute("PRAGMA synchronous=FULL")
-            if not connection.execute("SELECT 1 FROM sqlite_master WHERE name='schema_info'").fetchone():
-                connection.executescript(Path(__file__).with_name("storage_schema.sql").read_text(encoding="utf-8"))
-            version = connection.execute("SELECT version FROM schema_info").fetchone()[0]
-            if version != SCHEMA_VERSION:
-                raise StorageError(f"Unsupported project database version: {version}")
-            with connection:
-                yield connection
-        except sqlite3.Error as error:
-            raise StorageError(f"Project database operation failed: {self.path}: {error}") from error
-        finally:
-            if connection is not None:
-                connection.close()
+        with _database_lock(self.path):
+            self.root.mkdir(parents=True, exist_ok=True)
+            connection = None
+            try:
+                connection = sqlite3.connect(self.path, timeout=15)
+                connection.execute("PRAGMA foreign_keys=ON")
+                connection.execute("PRAGMA synchronous=FULL")
+                mode_row = connection.execute("PRAGMA journal_mode").fetchone()
+                if not mode_row or str(mode_row[0]).lower() != "wal":
+                    connection.execute("PRAGMA journal_mode=WAL")
+                if not connection.execute("SELECT 1 FROM sqlite_master WHERE name='schema_info'").fetchone():
+                    connection.executescript(Path(__file__).with_name("storage_schema.sql").read_text(encoding="utf-8"))
+                version = connection.execute("SELECT version FROM schema_info").fetchone()[0]
+                if version != SCHEMA_VERSION:
+                    raise StorageError(f"Unsupported project database version: {version}")
+                with connection:
+                    yield connection
+            except sqlite3.Error as error:
+                raise StorageError(f"Project database operation failed: {self.path}: {error}") from error
+            finally:
+                if connection is not None:
+                    connection.close()
+
+    def _run_with_retry(self, operation: Callable[[sqlite3.Connection], _T]) -> _T:
+        attempts = len(self._retry_delays) + 1
+        for attempt in range(attempts):
+            try:
+                with self.connect() as connection:
+                    return operation(connection)
+            except StorageError as error:
+                cause = error.__cause__
+                if (
+                    attempt < len(self._retry_delays)
+                    and isinstance(cause, sqlite3.Error)
+                    and _is_transient_sqlite_error(cause)
+                ):
+                    self._sleep(self._retry_delays[attempt])
+                    continue
+                raise
 
     def get(self, scope: str, key: str) -> bytes | None:
-        with self.connect() as connection:
-            row = connection.execute("SELECT payload FROM documents WHERE scope=? AND key=?", (scope, key)).fetchone()
+        row = self._run_with_retry(
+            lambda connection: connection.execute(
+                "SELECT payload FROM documents WHERE scope=? AND key=?",
+                (scope, key),
+            ).fetchone()
+        )
         return bytes(row[0]) if row else None
 
     def put(self, scope: str, key: str, payload: bytes, media_type: str) -> None:
-        with self.connect() as connection:
-            connection.execute("""INSERT INTO documents(scope,key,media_type,payload,updated_at) VALUES(?,?,?,?,?)
+        self._run_with_retry(
+            lambda connection: connection.execute(
+                """INSERT INTO documents(scope,key,media_type,payload,updated_at) VALUES(?,?,?,?,?)
                 ON CONFLICT(scope,key) DO UPDATE SET media_type=excluded.media_type,payload=excluded.payload,
                 revision=documents.revision+1,updated_at=excluded.updated_at""",
-                (scope, key, media_type, payload, time.time_ns() // 1_000_000))
+                (scope, key, media_type, payload, time.time_ns() // 1_000_000),
+            )
+        )
 
     def delete(self, scope: str, key: str) -> None:
-        with self.connect() as connection:
-            connection.execute("DELETE FROM documents WHERE scope=? AND key=?", (scope, key))
+        self._run_with_retry(
+            lambda connection: connection.execute(
+                "DELETE FROM documents WHERE scope=? AND key=?",
+                (scope, key),
+            )
+        )
 
     def append_log(self, scope: str, stream: str, content: str) -> None:
-        with self.connect() as connection:
-            connection.execute("INSERT INTO log_chunks(scope,stream,content,created_at) VALUES(?,?,?,?)",
-                               (scope, stream, content, time.time_ns() // 1_000_000))
+        self._run_with_retry(
+            lambda connection: connection.execute(
+                "INSERT INTO log_chunks(scope,stream,content,created_at) VALUES(?,?,?,?)",
+                (scope, stream, content, time.time_ns() // 1_000_000),
+            )
+        )
 
     def read_log(self, scope: str, stream: str) -> str:
-        with self.connect() as connection:
-            return "".join(row[0] for row in connection.execute(
-                "SELECT content FROM log_chunks WHERE scope=? AND stream=? ORDER BY id", (scope, stream)))
+        return self._run_with_retry(
+            lambda connection: "".join(
+                row[0]
+                for row in connection.execute(
+                    "SELECT content FROM log_chunks WHERE scope=? AND stream=? ORDER BY id",
+                    (scope, stream),
+                )
+            )
+        )
 
     def keys(self, scope: str, prefix: str = "") -> list[str]:
-        with self.connect() as connection:
-            return [row[0] for row in connection.execute(
-                "SELECT key FROM documents WHERE scope=? AND substr(key,1,?)=? ORDER BY key",
-                (scope, len(prefix), prefix))]
+        return self._run_with_retry(
+            lambda connection: [
+                row[0]
+                for row in connection.execute(
+                    "SELECT key FROM documents WHERE scope=? AND substr(key,1,?)=? ORDER BY key",
+                    (scope, len(prefix), prefix),
+                )
+            ]
+        )
 
 
 @dataclass(frozen=True)
@@ -130,8 +209,7 @@ def address(name: str | Path) -> DocumentAddress:
 def initialize_project(work_dir: str | Path) -> SqliteProjectStore:
     """Open a standalone output root or resolve an existing desktop project root."""
     store = address(Path(work_dir) / "storage").store
-    with store.connect():
-        pass
+    store._run_with_retry(lambda _connection: None)
     return store
 
 
@@ -183,39 +261,90 @@ def move_document(source: str | Path, destination: str | Path) -> None:
     origin, target = address(source), address(destination)
     if origin.store.path != target.store.path:
         raise StorageError("Cannot move a document across project databases")
-    with origin.store.connect() as connection:
-        row = connection.execute("SELECT payload,media_type FROM documents WHERE scope=? AND key=?", (origin.scope, origin.key)).fetchone()
+
+    def _move(connection: sqlite3.Connection) -> None:
+        row = connection.execute(
+            "SELECT payload,media_type FROM documents WHERE scope=? AND key=?",
+            (origin.scope, origin.key),
+        ).fetchone()
         if row:
-            connection.execute("INSERT OR REPLACE INTO documents(scope,key,payload,media_type,updated_at) VALUES(?,?,?,?,?)",
-                               (target.scope, target.key, row[0], row[1], time.time_ns() // 1_000_000))
+            connection.execute(
+                "INSERT OR REPLACE INTO documents(scope,key,payload,media_type,updated_at) VALUES(?,?,?,?,?)",
+                (target.scope, target.key, row[0], row[1], time.time_ns() // 1_000_000),
+            )
         else:
-            connection.execute("DELETE FROM documents WHERE scope=? AND key=?", (target.scope, target.key))
-        connection.execute("DELETE FROM documents WHERE scope=? AND key=?", (origin.scope, origin.key))
+            connection.execute(
+                "DELETE FROM documents WHERE scope=? AND key=?",
+                (target.scope, target.key),
+            )
+        connection.execute(
+            "DELETE FROM documents WHERE scope=? AND key=?",
+            (origin.scope, origin.key),
+        )
+
+    origin.store._run_with_retry(_move)
 
 
 class DatabaseLog:
-    def __init__(self, name: str | Path, encoding: str = "utf-8"):
+    def __init__(
+        self,
+        name: str | Path,
+        encoding: str = "utf-8",
+        *,
+        flush_interval: float = 0.5,
+        flush_bytes: int = 4096,
+        max_buffer_bytes: int = 1_048_576,
+        clock: Callable[[], float] = time.monotonic,
+    ):
         self.target = address(name)
         self.name = self.target.reference
         self.closed = False
+        self._flush_interval = flush_interval
+        self._flush_bytes = flush_bytes
+        self._max_buffer_bytes = max_buffer_bytes
+        self._clock = clock
         self._pending: list[str] = []
+        self._pending_chars = 0
+        self._last_flush: float | None = None
 
     def write(self, text: str) -> int:
         if self.closed:
             raise ValueError("Log is closed")
         self._pending.append(text)
-        if "\n" in text:
+        self._pending_chars += len(text)
+        should_flush = self._pending_chars >= self._flush_bytes or (
+            "\n" in text
+            and (
+                self._last_flush is None
+                or (self._clock() - self._last_flush) >= self._flush_interval
+            )
+        )
+        if should_flush:
             self.flush()
         return len(text)
 
     def flush(self):
-        if self._pending:
-            self.target.store.append_log(self.target.scope, self.target.key, "".join(self._pending))
-            self._pending.clear()
+        if not self._pending:
+            return
+        payload = "".join(self._pending)
+        try:
+            self.target.store.append_log(self.target.scope, self.target.key, payload)
+        except Exception:
+            self._last_flush = self._clock()
+            if self._pending_chars > self._max_buffer_bytes:
+                retained = payload[-self._max_buffer_bytes:] if self._max_buffer_bytes > 0 else ""
+                self._pending = [retained] if retained else []
+                self._pending_chars = len(retained)
+            raise
+        self._pending.clear()
+        self._pending_chars = 0
+        self._last_flush = self._clock()
 
     def close(self):
-        self.flush()
-        self.closed = True
+        try:
+            self.flush()
+        finally:
+            self.closed = True
 
     def __enter__(self):
         return self

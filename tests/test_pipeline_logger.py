@@ -4,6 +4,7 @@ import time
 import unittest
 
 from modules.pipeline_logger import PipelineTee
+from modules.storage import StorageError
 
 
 class _BrokenOutput:
@@ -41,6 +42,39 @@ class _OverlapDetectingOutput:
 
     def flush(self):
         pass
+
+
+class _StorageErrorLog:
+    def __init__(self, fail_writes: int = 0, fail_flush: bool = False, fail_close: bool = False):
+        self.fail_writes = fail_writes
+        self.fail_flush = fail_flush
+        self.fail_close = fail_close
+        self.pending: list[str] = []
+        self.persisted: list[str] = []
+        self.closed = False
+
+    def write(self, data: str) -> int:
+        self.pending.append(data)
+        if self.fail_writes > 0:
+            self.fail_writes -= 1
+            raise StorageError("attempt to write a readonly database")
+        self.flush()
+        return len(data)
+
+    def flush(self) -> None:
+        if self.fail_flush:
+            raise StorageError("attempt to write a readonly database")
+        if self.pending:
+            self.persisted.extend(self.pending)
+            self.pending.clear()
+
+    def close(self) -> None:
+        try:
+            self.flush()
+        finally:
+            self.closed = True
+        if self.fail_close:
+            raise StorageError("attempt to write a readonly database")
 
 
 class PipelineTeeTests(unittest.TestCase):
@@ -84,6 +118,22 @@ class PipelineTeeTests(unittest.TestCase):
 
         self.assertEqual(original.max_active, 1)
         self.assertEqual(len(log.getvalue().splitlines()), 8)
+
+    def test_log_storage_error_does_not_interrupt_pipeline_and_recovers(self):
+        original = io.StringIO()
+        log = _StorageErrorLog(fail_writes=1, fail_flush=True, fail_close=True)
+        tee = PipelineTee(original, log)
+
+        self.assertEqual(tee.write("seg 1\n"), 6)
+        log.fail_flush = False
+        self.assertEqual(tee.write("seg 2\n"), 6)
+        tee.flush()
+        restored = tee.close()
+
+        self.assertIs(restored, original)
+        self.assertEqual(original.getvalue(), "seg 1\nseg 2\n")
+        self.assertEqual("".join(log.persisted), "seg 1\nseg 2\n")
+        self.assertTrue(log.closed)
 
 
 if __name__ == "__main__":
