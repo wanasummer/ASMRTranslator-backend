@@ -33,6 +33,7 @@ class LLMConfig(LLMConnectionConfig):
     tts_backend: str = ''
     tts_model: str = ''
     optimize_enabled: bool = True
+    translate_enabled: bool = True
 
     def __post_init__(self):
         super().__post_init__()

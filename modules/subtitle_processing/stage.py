@@ -26,6 +26,10 @@ class LLMSubtitleStage:
         if not is_configured(self.cfg) or (value.source == 'subtitles' and not self.cfg.optimize_enabled):
             return SubtitleStageResult(tuple(blocks), {'enabled': False, 'translated': 0, 'rewritten': 0,
                 'total': len(blocks), 'failed_batches': 0, 'summary_ok': False})
+        if value.source == 'asr' and not self.cfg.translate_enabled:
+            print("       [llm] 自动翻译未启用，保留日语原文并跳过翻译与中文润色")
+            return SubtitleStageResult(tuple(blocks), {'enabled': False, 'translated': 0, 'rewritten': 0,
+                'total': len(blocks), 'failed_batches': 0, 'summary_ok': False})
         if self.capabilities is None:
             raise ValueError('Configured subtitle stage requires LLM capabilities')
         if value.source == 'asr':

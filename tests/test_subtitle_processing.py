@@ -357,3 +357,14 @@ class EnhanceAsrTest(unittest.TestCase):
             with self.assertRaises(PipelineError):
                 process_asr(blocks, cfg)
         self.assertEqual(len(fake.calls), 2)
+
+    def test_asr_skips_translation_and_polish_when_translate_disabled(self):
+        blocks = _slices()
+        fake = FakeHttpx([])
+        with mock.patch.object(llm_runtime, 'httpx', fake):
+            out, stats = process_asr(blocks, _cfg(translate_enabled=False, optimize_enabled=True))
+        self.assertFalse(stats['enabled'])
+        self.assertEqual(stats['translated'], 0)
+        self.assertEqual(stats['rewritten'], 0)
+        self.assertEqual(fake.calls, [])
+        self.assertEqual([b.text for b in out], ['原转写一', '原转写二'])

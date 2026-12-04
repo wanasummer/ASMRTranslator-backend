@@ -89,6 +89,53 @@ class SubtitlesOnlyPipelineTest(unittest.TestCase):
             files = json.loads(frame[len("[PIPELINE_RESULT]"):])["files"]
             self.assertEqual(files, {"finalVtt": "final.vtt", "log": "run.log"})
 
+    def test_japanese_asr_subtitles_only_exports_japanese_without_translation(self):
+        from modules.llm import runtime as llm_runtime
+        from modules.vad.models import SpeechRegion
+        from modules.vtt_parser import VTTBlock
+        from tests.llm_support import FakeHttpx
+
+        asr_blocks = [
+            VTTBlock(index=0, start_ms=0, end_ms=2000, text="おはようございます。"),
+            VTTBlock(index=1, start_ms=2200, end_ms=4200, text="ゆっくり休んでね。"),
+        ]
+        for label, llm_kwargs in [
+            ("none", None),
+            ("disabled", {
+                "provider": "openai",
+                "base_url": "https://api.openai.com/v1",
+                "api_key": "sk-test",
+                "model": "gpt-test",
+                "translate_enabled": False,
+                "optimize_enabled": True,
+            }),
+        ]:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                source = root / "source.wav"
+                source.write_bytes(b"source audio")
+                output = root / "work"
+                fake_http = FakeHttpx([])
+                with patch("modules.pipeline._run_vad_stage", return_value=[SpeechRegion(0.0, 4.5)]), \
+                        patch("modules.asr_engine.transcribe_slices", return_value=[VTTBlock(**vars(b)) for b in asr_blocks]), \
+                        patch.object(llm_runtime, "httpx", fake_http), \
+                        redirect_stdout(StringIO()):
+                    result = run_pipeline(
+                        str(source),
+                        "",
+                        str(output),
+                        tts_backend="subtitles-only",
+                        asr_backend="fish-asr",
+                        asr_kwargs={"api_key": "asr-key", "language": "ja"},
+                        llm_kwargs=llm_kwargs,
+                        japanese_clean_enabled=False,
+                        non_japanese_filter_enabled=False,
+                    )
+                self.assertEqual(fake_http.calls, [])
+                content = read_text(result["final_vtt"])
+                self.assertIn("おはようございます。", content)
+                self.assertIn("ゆっくり休んでね。", content)
+
 
 if __name__ == "__main__":
     unittest.main()
