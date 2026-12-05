@@ -45,11 +45,6 @@ _BACKEND_VOICE_MAPS: dict[str, dict[str, str]] = {
         "default": "Chinese (Mandarin)_Warm_Girl",
         "female": "Chinese (Mandarin)_Warm_Girl",
     },
-    "indextts-2.5": {
-        "default": "reference",
-        "female": "reference",
-        "male": "reference",
-    },
 }
 
 # Lazy-init adapter shared across calls (edge-tts default). Keyed on the resolved

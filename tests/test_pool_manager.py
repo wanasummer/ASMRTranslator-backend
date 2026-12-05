@@ -28,12 +28,6 @@ class PoolConfigTest(unittest.TestCase):
         self.assertEqual(config.build_workers, 4)
         self.assertEqual(config.tts_concurrency, 3)
 
-    def test_indextts_is_always_serial(self):
-        with mock.patch("modules.pool_manager.cpu_count", return_value=16), \
-             mock.patch("modules.pool_manager._windows_memory", return_value=(None, None)):
-            config = PoolConfig(tts_backend="indextts-2.5", tts_concurrency=8)
-        self.assertEqual(config.tts_concurrency, 1)
-
 
 if __name__ == "__main__":
     unittest.main()

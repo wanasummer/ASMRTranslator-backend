@@ -20,7 +20,6 @@ from .edge_tts_adapter import EdgeTTSAdapter
 from .mimo_tts_adapter import MimoTTSAdapter
 from .fish_audio_adapter import FishAudioTTSAdapter
 from .minimax_tts_adapter import MiniMaxTTSAdapter
-from .indextts_adapter import IndexTTSAdapter
 
 __all__ = [
     "VoiceInfo",
@@ -34,5 +33,4 @@ __all__ = [
     "MimoTTSAdapter",
     "FishAudioTTSAdapter",
     "MiniMaxTTSAdapter",
-    "IndexTTSAdapter",
 ]

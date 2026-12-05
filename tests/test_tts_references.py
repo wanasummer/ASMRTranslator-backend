@@ -46,18 +46,6 @@ class ParentReferenceTests(unittest.TestCase):
                                     [a.sha256 for a in original.assets if a.role == "source_asr_block"])
             self.assertFalse((folder / "_reference_24k_stereo.wav").exists())
 
-    def test_native_index_cache_tracks_reference_content_changes(self):
-        from modules.tts.indextts_adapter import IndexTTSAdapter
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "reference.wav"
-            path.write_bytes(b"original")
-            adapter = IndexTTSAdapter(reference_audio=str(path), emotion_reference=str(path))
-            before = adapter.cache_inputs()
-            path.write_bytes(b"processed")
-            after = adapter.cache_inputs()
-            self.assertNotEqual(before["voice_reference_sha256"], after["voice_reference_sha256"])
-            self.assertNotEqual(before["emotion_reference_sha256"], after["emotion_reference_sha256"])
-
     def test_reference_with_a_different_timeline_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

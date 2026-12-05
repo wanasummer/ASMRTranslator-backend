@@ -73,14 +73,17 @@ class LLMArchitectureTests(unittest.TestCase):
             raw = next(path for path in files if path.name.endswith('.response.json'))
             self.assertIn('原始响应', read_text(raw))
 
-    def test_translation_cache_includes_summary_context(self):
+    def test_segment_optimize_request_key_includes_summary_context(self):
         with tempfile.TemporaryDirectory() as directory:
-            capability = create_capabilities(LLMConfig(), directory).translation
-            capability._translate_split_once = AsyncMock(return_value={7: ['译文']})
+            client = create_capabilities(LLMConfig(), directory)
             blocks = [VTTBlock(7, 0, 1000, '原文')]
-            for summary in ['场景A', '场景A', '场景B']:
-                self.assertEqual(asyncio.run(capability.translate(blocks, summary)), {7: ['译文']})
-            self.assertEqual(capability._translate_split_once.await_count, 2)
+            with patch.object(client.runtime, '_post_uncached', new=AsyncMock(
+                return_value='{"action":"keep","sentences":["译文"]}'
+            )) as post:
+                asyncio.run(client.segment_optimize.process(blocks, '场景A', source='asr'))
+                asyncio.run(client.segment_optimize.process(blocks, '场景A', source='asr'))
+                asyncio.run(client.segment_optimize.process(blocks, '场景B', source='asr'))
+            self.assertEqual(post.await_count, 2)
 
     def test_llm_package_does_not_import_downstream_domains(self):
         directory = Path(__file__).resolve().parents[1] / 'modules' / 'llm'

@@ -9,8 +9,6 @@ from modules.llm import LLMConfig, LLMRuntime, is_configured
 from modules.llm import runtime as llm_runtime
 from modules.llm.factory import create_capabilities
 from modules.llm.providers import parsing as provider_parsing
-from modules.llm.capabilities.capPolish import parsing as polish_parsing
-from modules.llm.capabilities.capTranslation import parsing as translation_parsing
 from modules.llm import tts_style
 from modules import text_normalization as normalization
 from modules.subtitle_processing import timeline
@@ -131,39 +129,6 @@ class EnhanceTest(unittest.TestCase):
             with self.assertRaises(PipelineError):
                 blocks, _ = process_subtitles(blocks, _cfg(max_concurrent=1))
 
-    def test_missing_rows_use_targeted_batch_then_single_recovery(self):
-        blocks = _blocks('原句零', '原句一', '原句二', '原句三')
-        fake = FakeHttpx([_openai_resp('0\t优化零\n3\t优化三'), _openai_resp('1\t优化一'), _openai_resp('优化二')])
-        with mock.patch.object(llm_runtime, 'httpx', fake):
-            optimized = asyncio.run(create_capabilities(LLMConfig(**_cfg(max_retries=1))).polish.polish(blocks, '摘要'))
-        self.assertEqual([optimized[i] for i in range(4)], ['优化零', '优化一', '优化二', '优化三'])
-        self.assertEqual(fake.calls[1]['json']['messages'][-1]['content'], '1\t原句一\n2\t遥\t原句二')
-        self.assertEqual(fake.calls[2]['json']['messages'][-1]['content'], '原句二')
-
-    def test_single_missing_row_is_recovered_without_renumbering(self):
-        blocks = _blocks('原句零', '原句一')
-        fake = FakeHttpx([_openai_resp('0\t优化零'), _openai_resp('优化一')])
-        with mock.patch.object(llm_runtime, 'httpx', fake):
-            optimized = asyncio.run(create_capabilities(LLMConfig(**_cfg(max_retries=1))).polish.polish(blocks, '摘要'))
-        self.assertEqual([optimized[0], optimized[1]], ['优化零', '优化一'])
-        self.assertEqual(fake.calls[1]['json']['messages'][-1]['content'], '原句一')
-
-    def test_invalid_whole_batch_is_recovered(self):
-        blocks = _blocks('原句零', '原句一')
-        fake = FakeHttpx([_FakeResponse(200, {'content': []}), _openai_resp('0\t优化零\n1\t优化一')])
-        with mock.patch.object(llm_runtime, 'httpx', fake):
-            optimized = asyncio.run(create_capabilities(LLMConfig(**_cfg(max_retries=1))).polish.polish(blocks, '摘要'))
-        self.assertEqual([optimized[0], optimized[1]], ['优化零', '优化一'])
-        self.assertEqual(fake.calls[1]['json']['messages'][-1]['content'], '0\t遥\t原句零\n1\t原句一')
-
-    def test_long_missing_run_is_retried_in_small_batches(self):
-        blocks = _blocks(*[f'原句{i}' for i in range(20)])
-        fake = FakeHttpx([_openai_resp('0\t优化0\n19\t优化19'), *[_openai_resp('\n'.join((f'{i}\t优化{i}' for i in indices))) for indices in (range(1, 9), range(9, 17), range(17, 19))]])
-        with mock.patch.object(llm_runtime, 'httpx', fake):
-            optimized = asyncio.run(create_capabilities(LLMConfig(**_cfg(max_retries=1))).polish.polish(blocks, '摘要'))
-        self.assertEqual(len(fake.calls), 4)
-        self.assertEqual([optimized[i] for i in range(20)], [f'优化{i}' for i in range(20)])
-
     def test_unrecoverable_missing_row_keeps_all_original_text(self):
         blocks = _blocks('原句零', '原句一', '原句二')
         fake = FakeHttpx([
@@ -180,17 +145,6 @@ class EnhanceTest(unittest.TestCase):
         self.assertEqual(caught.exception.descriptor.code, 'LLM_RESPONSE_INVALID')
         self.assertIn('missing optimized rows after retries', caught.exception.detail)
         self.assertEqual([block.text for block in blocks], ['原句零', '原句一', '原句二'])
-
-    def test_batching_over_batch_size(self):
-        blocks = _blocks(*[f'原句{i}' for i in range(90)])
-        batch1 = '\n'.join((f'{i}\t优化{i}' for i in range(0, 80)))
-        batch2 = '\n'.join((f'{i}\t优化{i}' for i in range(80, 90)))
-        fake = FakeHttpx([_openai_resp(batch1), _openai_resp(batch2)])
-        cfg = _cfg(batch_size=80)
-        with mock.patch.object(llm_runtime, 'httpx', fake):
-            optimized = asyncio.run(create_capabilities(LLMConfig(**cfg)).polish.polish(blocks, '摘要'))
-        self.assertEqual(len(fake.calls), 2)
-        self.assertTrue(all((optimized[i] == f'优化{i}' for i in range(90))))
 
     def test_phase1_http_error_still_attempts_optimization(self):
         blocks = _blocks('原句')

@@ -6,7 +6,6 @@ from .edge_tts_adapter import EdgeTTSAdapter
 from .mimo_tts_adapter import MimoTTSAdapter
 from .fish_audio_adapter import FishAudioTTSAdapter
 from .minimax_tts_adapter import MiniMaxTTSAdapter
-from .indextts_adapter import IndexTTSAdapter
 from .common_tts_adapter import CommonTTSAdapter
 
 
@@ -17,7 +16,6 @@ _BUILTIN_BACKENDS: dict[str, type[TTSAdapter]] = {
     "mimo-tts": MimoTTSAdapter,
     "fish-audio": FishAudioTTSAdapter,
     "minimax-tts": MiniMaxTTSAdapter,
-    "indextts-2.5": IndexTTSAdapter,
 }
 
 _registry: dict[str, type[TTSAdapter]] = {}

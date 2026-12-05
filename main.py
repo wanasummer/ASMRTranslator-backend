@@ -118,7 +118,7 @@ Examples:
                              "'follow_original' = TTS sped up to fit orig duration, "
                              "'follow_translation' = orig padded to fit TTS (default: none)")
     parser.add_argument("--tts-backend", type=str, default="edge-tts",
-                        choices=["subtitles-only", "edge-tts", "mimo-tts", "fish-audio", "minimax-tts", "indextts-2.5", "common-tts"],
+                        choices=["subtitles-only", "edge-tts", "mimo-tts", "fish-audio", "minimax-tts", "common-tts"],
                         help="TTS backend to use (default: edge-tts)")
     parser.add_argument("--tts-backend-kwargs", type=str, default=None,
                         help='Backend-specific kwargs as JSON, e.g. '

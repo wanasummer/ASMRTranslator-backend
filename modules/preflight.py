@@ -70,10 +70,6 @@ _CAMEL_TO_SNAKE: tuple[tuple[str, str], ...] = (
     ("minimaxApiKey", "minimax_api_key"),
     ("minimaxVoice", "minimax_voice"),
     ("mimoApiKey", "mimo_api_key"),
-    ("indexTtsOptions", "index_tts_options"),
-    ("indexTtsReferenceAudio", "index_tts_reference_audio"),
-    ("indexTtsBaseUrl", "index_tts_base_url"),
-    ("indexTtsPort", "index_tts_port"),
     ("qwenAlignEndpoint", "qwen_align_endpoint"),
     ("uvrEndpoint", "uvr_endpoint"),
 )
@@ -334,24 +330,6 @@ async def _check_tts(config: Mapping[str, Any]) -> None:
                 headers={"api-key": api_key, **_headers(api_key)},
             )
         _raise_for_status(response, "MiMo TTS")
-        return
-
-    if backend == "indextts-2.5":
-        from .tts.indextts_options import IndexTTSOptions
-        if not probe_only:
-            try:
-                options = IndexTTSOptions.from_dict(config.get("index_tts_options", {}))
-            except ValueError as exc:
-                raise PreflightError(str(exc)) from exc
-            if options.voice_source == "reference" and not _text(config, "index_tts_reference_audio"):
-                raise PreflightError("IndexTTS 固定音色参考音频未配置")
-        endpoint = _endpoint(
-            _text(config, "index_tts_base_url"),
-            _port(config, "index_tts_port"),
-        )
-        async with async_client(client_factory=httpx.AsyncClient, timeout=120.0) as client:
-            response = await client.get(f"{endpoint}/config")
-        _raise_for_status(response, "IndexTTS")
         return
 
     raise PreflightError(f"不支持的 TTS 引擎：{backend or '未配置'}")

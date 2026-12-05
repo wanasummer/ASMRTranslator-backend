@@ -107,29 +107,34 @@ class SliceResumeTest(unittest.TestCase):
             generate_tts(segments, directory, max_concurrent=1)
             self.assertEqual(adapter.calls, ["changed"])
 
-    def test_llm_rejected_batch_does_not_stop_later_batch_and_resume_reuses_rows(self):
+    def test_llm_rejected_segment_does_not_stop_later_segment_and_resume_reuses_cache(self):
         blocks = [VTTBlock(index=i, start_ms=i * 1000, end_ms=(i + 1) * 1000,
                            text=f"原文{i}") for i in range(3)]
-        cfg = LLMConfig(provider="openai", model="test", batch_size=1, max_retries=0)
+        cfg = LLMConfig(provider="openai", model="test", max_retries=0, max_concurrent=1)
         calls = []
         fail = True
+
         async def respond(system, user, max_tokens=None):
             calls.append(user)
-            if "原文1" in user and fail:
+            payload = json.loads(user)
+            idx = payload["index"]
+            if idx == 1 and fail:
                 raise LLMError("content_policy_violation")
-            return json.dumps([{"slice_id": i, "sentences": [f"翻译{i}"]}
-                               for i in range(3) if f"原文{i}" in user])
+            if payload.get("text") == f"原文{idx}" and idx in {0, 1, 2}:
+                return json.dumps({"action": "keep", "sentences": [f"翻译{idx}"]})
+            raise AssertionError(f"Unexpected segment payload: {user}")
+
         with tempfile.TemporaryDirectory() as directory:
             client = create_capabilities(cfg, directory)
-            with mock.patch.object(client.runtime, "complete", side_effect=respond):
+            with mock.patch.object(client.runtime, "_post_uncached", side_effect=respond):
                 with self.assertRaises(PipelineError):
-                    asyncio.run(client.translation.translate(blocks, "摘要"))
+                    asyncio.run(client.segment_optimize.process(blocks, "摘要", source="asr"))
                 self.assertEqual(len(calls), 3)
                 fail = False
                 calls.clear()
-                result = asyncio.run(client.translation.translate(blocks, "摘要"))
+                result = asyncio.run(client.segment_optimize.process(blocks, "摘要", source="asr"))
                 self.assertEqual(len(calls), 1)
-                self.assertIn("原文1", calls[0])
+                self.assertEqual(json.loads(calls[0])["index"], 1)
                 self.assertEqual(set(result), {0, 1, 2})
 
     def test_llm_request_cache_survives_new_client(self):
@@ -148,11 +153,10 @@ class SliceResumeTest(unittest.TestCase):
         cfg = LLMConfig(provider="openai", model="test", max_retries=3)
         blocks = [VTTBlock(0, 0, 1000, "拒绝片段")]
         client = create_capabilities(cfg)
-        with mock.patch.object(client.translation, "_translate_split_once", new=mock.AsyncMock(return_value={})), \
-             mock.patch.object(client.translation, "_translate_single", new=mock.AsyncMock(
-                 side_effect=LLMError("content_policy_violation"))) as single:
+        with mock.patch.object(client.runtime, "complete", new=mock.AsyncMock(
+                side_effect=LLMError("content_policy_violation"))) as single:
             with self.assertRaises(PipelineError) as caught:
-                asyncio.run(client.translation.translate(blocks, "摘要"))
+                asyncio.run(client.segment_optimize.process(blocks, "摘要", source="asr"))
             self.assertEqual(caught.exception.descriptor.code, "LLM_CONTENT_REJECTED")
             single.assert_awaited_once()
 
@@ -163,9 +167,10 @@ class SliceResumeTest(unittest.TestCase):
             client = create_capabilities(cfg, directory)
             with mock.patch.object(client.runtime, "_post_uncached", new=mock.AsyncMock(return_value="malformed")):
                 with self.assertRaises(PipelineError):
-                    asyncio.run(client.translation.translate(blocks, "摘要"))
+                    asyncio.run(client.segment_optimize.process(blocks, "摘要", source="asr"))
             restored = create_capabilities(cfg, directory)
             with mock.patch.object(restored.runtime, "_post_uncached", new=mock.AsyncMock(
-                    return_value='[{"slice_id":0,"sentences":["你好"]}]')) as post:
-                self.assertEqual(asyncio.run(restored.translation.translate(blocks, "摘要")), {0: ["你好"]})
+                    return_value='{"action":"keep","sentences":["你好"]}')) as post:
+                decisions = asyncio.run(restored.segment_optimize.process(blocks, "摘要", source="asr"))
+                self.assertEqual(decisions[0].sentences, ("你好",))
                 post.assert_awaited_once()

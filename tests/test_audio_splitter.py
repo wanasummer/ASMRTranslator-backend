@@ -7,9 +7,33 @@ import wave
 from unittest import mock
 
 from modules.audio_splitter import split_audio
-from modules.vtt_parser import VTTBlock
-from modules.tts.indextts_adapter import IndexTTSAdapter
+from modules.tts.base import TTSAdapter
 from modules.tts_engine import generate_tts
+from modules.vtt_parser import VTTBlock
+
+
+class _SegmentRefAdapter(TTSAdapter):
+    references: list[str | None] = []
+
+    def __init__(self, speech_file: str | None = None):
+        super().__init__()
+        self._speech_file = speech_file
+
+    @property
+    def name(self) -> str:
+        return "test-ref-tts"
+
+    def get_available_voices(self):
+        return []
+
+    def for_segment(self, context):
+        return _SegmentRefAdapter(context.speech_file)
+
+    async def synthesize(self, text: str, voice: str, output_path: str, rate: str = "+0%", pitch: str = "+0Hz"):
+        _SegmentRefAdapter.references.append(self._speech_file)
+        with open(output_path, "wb") as target:
+            target.write(b"ID3" + b"x" * 300)
+        return output_path
 
 
 class AudioSplitterTest(unittest.TestCase):
@@ -33,16 +57,10 @@ class AudioSplitterTest(unittest.TestCase):
                 self.assertEqual(struct.unpack("<250h", source.readframes(250)), (100,) * 250)
             with wave.open(segment["segment_file"], "rb") as source:
                 self.assertEqual(source.getnframes(), 750)
-            references = []
-            def synthesize(adapter, text, output, rate):
-                references.append((adapter._reference_audio, adapter._emotion_reference))
-                with open(output, "wb") as target:
-                    target.write(b"ID3" + b"x" * 300)
-                return output
-            with mock.patch.object(IndexTTSAdapter, "_synthesize_blocking", autospec=True, side_effect=synthesize):
-                result = generate_tts(segments, os.path.join(directory, "tts"), backend="indextts-2.5",
-                                      backend_kwargs={"options": {}})
-            self.assertEqual(references, [(segment["speech_file"], None)])
+            _SegmentRefAdapter.references = []
+            with mock.patch("modules.tts_engine._get_adapter", return_value=_SegmentRefAdapter()):
+                result = generate_tts(segments, os.path.join(directory, "tts"), backend="edge-tts")
+            self.assertEqual(_SegmentRefAdapter.references, [segment["speech_file"]])
             self.assertEqual(result[0]["text"], "你好")
             self.assertEqual(result[0]["speaker"], "角色")
 

@@ -60,32 +60,6 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
             network.assert_not_called()
         self.assertEqual(requests, ["/health", "/health"])
 
-    async def test_index_automatic_mode_does_not_require_uploaded_voice(self):
-        client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={})))
-        with patch("modules.preflight.async_client", return_value=client):
-            result = await preflight.run_preflight_check("tts", {
-                "ttsBackend": "indextts-2.5", "indexTtsBaseUrl": "http://127.0.0.1",
-                "indexTtsPort": 7860, "indexTtsReferenceAudio": "", "indexTtsOptions": {},
-            })
-        self.assertTrue(result.success, result.message)
-
-    async def test_index_fixed_voice_requires_reference(self):
-        result = await preflight.run_preflight_check("tts", {
-            "ttsBackend": "indextts-2.5", "indexTtsOptions": {"voice_source": "reference"},
-        })
-        self.assertFalse(result.success)
-        self.assertIn("固定音色参考", result.message)
-
-    async def test_index_connection_probe_does_not_require_generation_references(self):
-        client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={})))
-        with patch("modules.preflight.async_client", return_value=client):
-            result = await preflight.run_preflight_check("tts", {
-                "ttsBackend": "indextts-2.5", "indexTtsBaseUrl": "http://127.0.0.1",
-                "indexTtsPort": 7860, "indexTtsOptions": {"voice_source": "reference", "emotion_mode": "reference"},
-                "probeOnly": True,
-            })
-        self.assertTrue(result.success, result.message)
-
     async def test_common_tts_connection_probe_does_not_require_workspace_references(self):
         manifest = {
             "schema_version": 1, "protocol": "common-tts/1", "id": "audio8-tts", "name": "Audio8 TTS", "version": "0.4.0",

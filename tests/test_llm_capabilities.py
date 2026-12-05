@@ -9,8 +9,6 @@ from modules.llm import LLMConfig, LLMRuntime, is_configured
 from modules.llm import runtime as llm_runtime
 from modules.llm.factory import create_capabilities
 from modules.llm.providers import parsing as provider_parsing
-from modules.llm.capabilities.capPolish import parsing as polish_parsing
-from modules.llm.capabilities.capTranslation import parsing as translation_parsing
 from modules.llm import tts_style
 from modules import text_normalization as normalization
 from modules.subtitle_processing import timeline
@@ -38,37 +36,7 @@ def _cfg(**overrides):
 def _slices():
     return [VTTBlock(index=0, start_ms=0, end_ms=5000, text='原转写一'), VTTBlock(index=1, start_ms=5000, end_ms=10000, text='原转写二')]
 
-class ParseLinesTest(unittest.TestCase):
-
-    def test_tab_format_and_cleanup(self):
-        raw = '```\n0\t你好。\n1\t[whispering] 嘘…\n```'
-        out = polish_parsing._parse_lines(raw, {0, 1, 2})
-        self.assertEqual(out, {0: '你好。', 1: '[whispering] 嘘…'})
-
-    def test_fallback_period_format(self):
-        out = polish_parsing._parse_lines('3. 这句话没tab。\n4： 这句用冒号。', {3, 4})
-        self.assertEqual(out, {3: '这句话没tab。', 4: '这句用冒号。'})
-
-    def test_dirty_rows_dropped(self):
-        out = polish_parsing._parse_lines('0\t好\n垃圾行\nx\t坏\n1\t', {0, 1})
-        self.assertEqual(out, {0: '好'})
-
-    def test_unwanted_index_dropped(self):
-        out = polish_parsing._parse_lines('9\t不属于这组', {0, 1})
-        self.assertEqual(out, {})
-
 class MaxTokensBudgetTest(unittest.TestCase):
-
-    def test_phase2_uses_dynamic_budget(self):
-        blocks = _blocks(*[f'原句{i}' for i in range(90)])
-        fake = FakeHttpx([_openai_resp('0\t好。'), _openai_resp('80\t好。')])
-        cfg = _cfg(batch_size=80, max_tokens=1024)
-        with mock.patch.object(llm_runtime, 'httpx', fake):
-            with self.assertRaises(PipelineError):
-                asyncio.run(create_capabilities(LLMConfig(**cfg)).polish.polish(blocks, '摘要'))
-        p1, p2 = (fake.calls[0], fake.calls[1])
-        self.assertEqual(p1['json']['max_tokens'], 512 + 80 * 96)
-        self.assertEqual(p2['json']['max_tokens'], 512 + 10 * 96)
 
     def test_small_batch_never_below_default(self):
         blocks = _blocks('原句')
@@ -188,16 +156,6 @@ class SanitizeSymbolsTest(unittest.TestCase):
     def test_symbols_only_becomes_empty(self):
         self.assertEqual(normalization._sanitize_symbols('♡♡'), '')
 
-    def test_heart_removed_wave_dash_normalized_at_parse_time(self):
-        raw = '0\t真是的♡\n1\t[affectionate] 当然...我也一样哦～\n'
-        out = polish_parsing._parse_lines(raw, {0, 1})
-        self.assertEqual(out, {0: '真是的', 1: '[affectionate] 当然...我也一样哦~'})
-
-    def test_heart_removed_wave_dash_normalized_in_translate_split(self):
-        raw = '0.1\t一起玩吧♡\n1.1\t再见～\n'
-        out = translation_parsing._parse_split_lines(raw, {0, 1})
-        self.assertEqual(out, {0: ['一起玩吧'], 1: ['再见~']})
-
     def test_heart_removed_wave_dash_normalized_end_to_end(self):
         blocks = _blocks('原句一')
         fake = FakeHttpx([_openai_resp('摘要'), _openai_resp('{"action":"keep","sentences":["一起玩吧♡～"]}')])
@@ -206,86 +164,7 @@ class SanitizeSymbolsTest(unittest.TestCase):
         self.assertEqual(stats['rewritten'], 1)
         self.assertEqual(blocks[0].text, '一起玩吧~')
 
-class ParseSplitLinesTest(unittest.TestCase):
-
-    def test_dotted_indices(self):
-        raw = '3.1\t第一句\n3.2\t第二句\n5.1\t别的\n'
-        out = translation_parsing._parse_split_lines(raw, {3, 5})
-        self.assertEqual(out, {3: ['第一句', '第二句'], 5: ['别的']})
-
-    def test_bare_index_maps_to_single(self):
-        out = translation_parsing._parse_split_lines('4\t单句\n', {4})
-        self.assertEqual(out, {4: ['单句']})
-
-    def test_dirty_and_unwanted_dropped(self):
-        out = translation_parsing._parse_split_lines('3.1\t好\n垃圾\n9.1\t越界\n3.x\t坏\n3.1\t', {3})
-        self.assertEqual(out, {3: ['好']})
-
-    def test_code_fence_stripped(self):
-        raw = '```\n0.1\t你好。\n0.2\t再见。\n```'
-        out = translation_parsing._parse_split_lines(raw, {0})
-        self.assertEqual(out, {0: ['你好。', '再见。']})
-
-    def test_sentences_kept_in_order(self):
-        raw = '2.3\t三\n2.1\t一\n2.2\t二\n'
-        out = translation_parsing._parse_split_lines(raw, {2})
-        self.assertEqual(out, {2: ['一', '二', '三']})
-
-    def test_structured_translation_response(self):
-        raw = '[{"slice_id":0,"sentences":["自然一点。","慢慢说。"]},{"slice_id":1,"sentences":["下一段。"]}]'
-        out = translation_parsing._parse_translation_response(raw, {0, 1})
-        self.assertEqual(out, {0: ['自然一点。', '慢慢说。'], 1: ['下一段。']})
-
-    def test_structured_translation_rejects_duplicate_slice_id(self):
-        raw = '[{"slice_id":0,"sentences":["本段。"]},{"slice_id":0,"sentences":["借来的下一段。"]}]'
-        out = translation_parsing._parse_translation_response(raw, {0})
-        self.assertEqual(out, {0: ['本段。']})
-
-class TranslateSplitRetryTest(unittest.TestCase):
-    """translate_split must retry slices the LLM omitted, not silently drop them."""
-
-    def test_missing_slice_is_retried_and_recovered(self):
-        blocks = _slices()
-        fake = FakeHttpx([_openai_resp('0.1\t你好。\n0.2\t世界。'), _openai_resp('1.1\t再见。')])
-        cfg = _cfg(max_retries=1)
-        with mock.patch.object(llm_runtime, 'httpx', fake):
-            client = create_capabilities(LLMConfig(**cfg))
-            per_slice = asyncio.run(client.translation.translate(blocks, '摘要'))
-        self.assertEqual(per_slice, {0: ['你好。', '世界。'], 1: ['再见。']})
-        self.assertEqual(len(fake.calls), 2)
-        retry_text = fake.calls[1]['json']['messages'][-1]['content']
-        self.assertIn('原转写二', retry_text)
-        self.assertNotIn('原转写一', retry_text)
-
-    def test_no_retry_when_every_slice_translated(self):
-        blocks = _slices()
-        fake = FakeHttpx([_openai_resp('0.1\t你好。\n1.1\t再见。')])
-        cfg = _cfg(max_retries=2)
-        with mock.patch.object(llm_runtime, 'httpx', fake):
-            client = create_capabilities(LLMConfig(**cfg))
-            per_slice = asyncio.run(client.translation.translate(blocks, '摘要'))
-        self.assertEqual(per_slice, {0: ['你好。'], 1: ['再见。']})
-        self.assertEqual(len(fake.calls), 1)
-
-    def test_suspicious_cross_slice_duplicate_is_verified_individually(self):
-        blocks = [VTTBlock(index=0, start_ms=0, end_ms=5000, text='どうせ彼女いないなら昔みたいに遊ぼうよ'), VTTBlock(index=1, start_ms=5000, end_ms=10000, text='お医者さんごっこでもいいよ、せっかく帰ってきたんだし')]
-        fake = FakeHttpx([_openai_resp('[{"slice_id":0,"sentences":["玩医生游戏也行啊，难得回来，不好好玩怎么行。"]},{"slice_id":1,"sentences":["玩医生游戏也行啊，难得回来一趟，好好玩玩吧。"]}]'), _openai_resp('反正你也没有女朋友，就像以前那样一起玩吧。'), _openai_resp('玩医生游戏也行啊，难得回来一趟，好好玩玩吧。')])
-        with mock.patch.object(llm_runtime, 'httpx', fake):
-            client = create_capabilities(LLMConfig(**_cfg()))
-            per_slice = asyncio.run(client.translation.translate(blocks, '摘要'))
-        self.assertEqual(per_slice, {0: ['反正你也没有女朋友，就像以前那样一起玩吧。'], 1: ['玩医生游戏也行啊，难得回来一趟，好好玩玩吧。']})
-        self.assertEqual(len(fake.calls), 3)
-
-    def test_exhausted_retries_fail_fast(self):
-        blocks = _slices()
-        fake = FakeHttpx([_openai_resp('0.1\t你好。'), _openai_resp('0.2\t还是漏了。')])
-        cfg = _cfg(max_retries=1)
-        buf = io.StringIO()
-        with mock.patch.object(llm_runtime, 'httpx', fake), contextlib.redirect_stdout(buf):
-            client = create_capabilities(LLMConfig(**cfg))
-            with self.assertRaises(PipelineError):
-                asyncio.run(client.translation.translate(blocks, '摘要'))
-        self.assertEqual(len(fake.calls), 2)
+class SegmentOptimizeRetryTest(unittest.TestCase):
 
     def test_untranslated_slice_fails_fast(self):
         blocks = _slices()

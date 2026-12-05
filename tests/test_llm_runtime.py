@@ -9,8 +9,6 @@ from modules.llm import LLMConfig, LLMRuntime, is_configured
 from modules.llm import runtime as llm_runtime
 from modules.llm.factory import create_capabilities
 from modules.llm.providers import parsing as provider_parsing
-from modules.llm.capabilities.capPolish import parsing as polish_parsing
-from modules.llm.capabilities.capTranslation import parsing as translation_parsing
 from modules.llm import tts_style
 from modules import text_normalization as normalization
 from modules.subtitle_processing import timeline
@@ -63,14 +61,21 @@ class RequestFormatTest(unittest.TestCase):
     def test_official_deepseek_openai_disables_thinking_for_every_request(self):
         for base in ('https://api.deepseek.com', 'https://api.deepseek.com/v1', 'https://api.deepseek.com/chat/completions'):
             with self.subTest(base=base):
-                fake = FakeHttpx([_openai_resp('好'), _openai_resp('摘要'), _openai_resp('0\t译文。'), _openai_resp('0.1\t译文。'), _openai_resp('译文。')])
+                fake = FakeHttpx([
+                    _openai_resp('好'),
+                    _openai_resp('摘要'),
+                    _openai_resp('中文优化。'),
+                    _openai_resp('日译中。'),
+                    _openai_resp('{"action":"keep","sentences":["译文。"]}'),
+                ])
                 client = create_capabilities(LLMConfig(**_cfg(base_url=base, model='deepseek-flash')))
+                row = _blocks('原句')[0]
                 with mock.patch.object(llm_runtime, 'httpx', fake):
                     asyncio.run(client.runtime.check_connection())
                     asyncio.run(client.summary.summarize(_blocks('原句')))
-                    asyncio.run(client.polish.polish(_blocks('原句'), '摘要'))
-                    self.assertEqual(asyncio.run(client.translation.translate(_blocks('原句'), '摘要')), {0: ['译文。']})
-                    self.assertEqual(asyncio.run(client.translation._translate_single(_blocks('原句')[0], '摘要')), ['译文。'])
+                    asyncio.run(client.polish.optimize_chinese_text(row, '原句'))
+                    asyncio.run(client.translation.optimize_from_japanese(row, '原句'))
+                    asyncio.run(client.segment_optimize.process(_blocks('原句'), '摘要', source='asr'))
                 self.assertEqual(len(fake.calls), 5)
                 for call in fake.calls:
                     self.assertEqual(call['json']['thinking'], {'type': 'disabled'})

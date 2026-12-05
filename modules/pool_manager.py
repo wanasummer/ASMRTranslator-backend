@@ -95,7 +95,6 @@ class PoolConfig:
         self.build_workers = _positive(build_workers) or auto_build
 
         backend_caps = {
-            "indextts-2.5": 1,
             "fish-audio": 6,
             "minimax-tts": 8,
             "edge-tts": 8,
