@@ -32,6 +32,15 @@ class RestructurePlan:
     rejected: tuple[str, ...] = field(default=())
 
 
+@dataclass(frozen=True)
+class SegmentDecision:
+    """Decision for one source segment: keep (with translated/polished sentences) or delete."""
+    index: int
+    action: Literal["keep", "delete"]
+    sentences: tuple[str, ...] = ()
+    reason: str = ""
+
+
 class TextGenerator(Protocol):
     cache: ResultCache | None
     def request_key(self, system: str, user: str, max_tokens: int | None) -> str: ...
@@ -55,6 +64,18 @@ class Polish(Protocol):
 
 class Restructure(Protocol):
     async def plan(self, rows: Sequence[TimedSourceRow], summary: str, instruction: str) -> RestructurePlan: ...
+
+
+class SegmentOptimize(Protocol):
+    async def process(
+        self,
+        blocks: Sequence[TextRow],
+        summary: str,
+        *,
+        source: Literal["asr", "subtitles"] = "asr",
+        user_prompt: str = "",
+        allow_split: bool = True,
+    ) -> dict[int, SegmentDecision]: ...
 
 
 class Provider(Protocol):

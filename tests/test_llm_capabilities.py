@@ -61,19 +61,18 @@ class MaxTokensBudgetTest(unittest.TestCase):
 
     def test_phase2_uses_dynamic_budget(self):
         blocks = _blocks(*[f'原句{i}' for i in range(90)])
-        fake = FakeHttpx([_openai_resp('摘要'), _openai_resp('0\t好。'), _openai_resp('80\t好。')])
+        fake = FakeHttpx([_openai_resp('0\t好。'), _openai_resp('80\t好。')])
         cfg = _cfg(batch_size=80, max_tokens=1024)
         with mock.patch.object(llm_runtime, 'httpx', fake):
             with self.assertRaises(PipelineError):
-                blocks, _ = process_subtitles(blocks, cfg)
-        p1, p2, p3 = (fake.calls[0], fake.calls[1], fake.calls[2])
-        self.assertEqual(p1['json']['max_tokens'], 1024)
-        self.assertEqual(p2['json']['max_tokens'], 512 + 80 * 96)
-        self.assertEqual(p3['json']['max_tokens'], 512 + 10 * 96)
+                asyncio.run(create_capabilities(LLMConfig(**cfg)).polish.polish(blocks, '摘要'))
+        p1, p2 = (fake.calls[0], fake.calls[1])
+        self.assertEqual(p1['json']['max_tokens'], 512 + 80 * 96)
+        self.assertEqual(p2['json']['max_tokens'], 512 + 10 * 96)
 
     def test_small_batch_never_below_default(self):
         blocks = _blocks('原句')
-        fake = FakeHttpx([_openai_resp('摘要'), _openai_resp('0\t好。')])
+        fake = FakeHttpx([_openai_resp('摘要'), _openai_resp('{"action":"keep","sentences":["好。"]}')])
         cfg = _cfg(max_tokens=4096)
         with mock.patch.object(llm_runtime, 'httpx', fake):
             blocks, _ = process_subtitles(blocks, cfg)
@@ -158,7 +157,7 @@ class NormalizeTagsTest(unittest.TestCase):
 
     def test_bare_tag_normalized_in_writeback(self):
         blocks = _blocks('原句一')
-        fake = FakeHttpx([_openai_resp('摘要'), _openai_resp('0\twhispering\t这里是和耳大社。')])
+        fake = FakeHttpx([_openai_resp('摘要'), _openai_resp('{"action":"keep","sentences":["whispering 这里是和耳大社。"]}')])
         with mock.patch.object(llm_runtime, 'httpx', fake):
             blocks, _ = process_subtitles(blocks, _cfg())
         self.assertEqual(blocks[0].text, '[whispering] 这里是和耳大社。')
@@ -201,7 +200,7 @@ class SanitizeSymbolsTest(unittest.TestCase):
 
     def test_heart_removed_wave_dash_normalized_end_to_end(self):
         blocks = _blocks('原句一')
-        fake = FakeHttpx([_openai_resp('摘要'), _openai_resp('0\t一起玩吧♡～')])
+        fake = FakeHttpx([_openai_resp('摘要'), _openai_resp('{"action":"keep","sentences":["一起玩吧♡～"]}')])
         with mock.patch.object(llm_runtime, 'httpx', fake):
             blocks, stats = process_subtitles(blocks, _cfg())
         self.assertEqual(stats['rewritten'], 1)
@@ -290,20 +289,31 @@ class TranslateSplitRetryTest(unittest.TestCase):
 
     def test_untranslated_slice_fails_fast(self):
         blocks = _slices()
-        fake = FakeHttpx([_openai_resp('摘要'), _openai_resp('0.1\t你好。'), _openai_resp('0.2\t还是没翻出来。'), _openai_resp('0\t[whispering] 你好。')])
+        fake = FakeHttpx([
+            _openai_resp('摘要'),
+            _openai_resp('{"action":"keep","sentences":["你好。"]}'),
+            _openai_resp('无效响应'),
+            _openai_resp('还是无效'),
+        ])
         cfg = _cfg(max_retries=1)
         with mock.patch.object(llm_runtime, 'httpx', fake):
             with self.assertRaises(PipelineError):
                 process_asr(blocks, cfg)
-        self.assertEqual(len(fake.calls), 3)
+        self.assertEqual(len(fake.calls), 4)
 
     def test_end_to_end_recovers_last_slice(self):
         blocks = _slices() + [VTTBlock(index=2, start_ms=10000, end_ms=15000, text='一緒に気持ち良くなりますよね。')]
-        fake = FakeHttpx([_openai_resp('摘要'), _openai_resp('0.1\t你好。\n1.1\t再见。'), _openai_resp('2.1\t一起变得更舒服吧。'), _openai_resp('0\t你好。\n1\t再见。\n2\t一起变得更舒服吧。')])
-        cfg = _cfg(max_retries=1)
+        fake = FakeHttpx([
+            _openai_resp('摘要'),
+            _openai_resp('{"action":"keep","sentences":["你好。"]}'),
+            _openai_resp('{"action":"keep","sentences":["再见。"]}'),
+            _openai_resp('坏格式'),
+            _openai_resp('{"action":"keep","sentences":["一起变得更舒服吧。"]}'),
+        ])
+        cfg = _cfg(max_retries=1, max_concurrent=1)
         with mock.patch.object(llm_runtime, 'httpx', fake):
             out, stats = process_asr(blocks, cfg)
         self.assertEqual(stats['translated'], 3)
         self.assertEqual(stats['untranslated'], 0)
         self.assertEqual([b.text for b in out], ['你好。', '再见。', '一起变得更舒服吧。'])
-        self.assertEqual(len(fake.calls), 4)
+        self.assertEqual(len(fake.calls), 5)

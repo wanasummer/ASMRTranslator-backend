@@ -83,13 +83,17 @@ class RequestFormatTest(unittest.TestCase):
 
     def test_openai_request_format(self):
         blocks = _blocks('原句一', '原句二')
-        fake = FakeHttpx([_openai_resp('摘要'), _openai_resp('0\t你好，世界。\n1\t[whispering] 小声一点。')])
+        fake = FakeHttpx([
+            _openai_resp('摘要'),
+            _openai_resp('{"action":"keep","sentences":["你好，世界。"]}'),
+            _openai_resp('{"action":"keep","sentences":["[whispering] 小声一点。"]}'),
+        ])
         with mock.patch.object(llm_runtime, 'httpx', fake):
-            blocks, stats = process_subtitles(blocks, _cfg())
+            blocks, stats = process_subtitles(blocks, _cfg(max_concurrent=1))
         self.assertEqual(stats['rewritten'], 2)
         self.assertEqual(blocks[0].text, '你好，世界。')
         self.assertEqual(blocks[1].text, '[whispering] 小声一点。')
-        p1, p2 = (fake.calls[0], fake.calls[1])
+        p1 = fake.calls[0]
         self.assertEqual(p1['url'], 'https://api.openai.com/v1/chat/completions')
         self.assertEqual(p1['headers']['Authorization'], 'Bearer sk-test')
         self.assertEqual(p1['json']['model'], 'gpt-test')
@@ -106,11 +110,11 @@ class RequestFormatTest(unittest.TestCase):
 
     def test_anthropic_request_format(self):
         blocks = _blocks('原句一')
-        fake = FakeHttpx([_anthropic_resp('摘要'), _anthropic_resp('0\t你好，世界。')])
+        fake = FakeHttpx([_anthropic_resp('摘要'), _anthropic_resp('{"action":"keep","sentences":["你好，世界。"]}')])
         cfg = _cfg(provider='anthropic', base_url='https://api.anthropic.com')
         with mock.patch.object(llm_runtime, 'httpx', fake):
             blocks, _ = process_subtitles(blocks, cfg)
-        p1, p2 = (fake.calls[0], fake.calls[1])
+        p1 = fake.calls[0]
         self.assertEqual(p1['url'], 'https://api.anthropic.com/v1/messages')
         self.assertEqual(p1['headers']['x-api-key'], 'sk-test')
         self.assertEqual(p1['headers']['anthropic-version'], '2023-06-01')

@@ -240,6 +240,10 @@ Examples:
                              '{"provider":"openai","base_url":"https://api.openai.com/v1",'
                              '"api_key":"...","model":"gpt-4o-mini"}. When provided, the '
                              'parsed subtitles are optimized before TTS.')
+    parser.add_argument("--translation-prompt", type=str, default=None,
+                        help="Optional custom translation/optimization prompt injected into "
+                             "LLM per-segment processing (overrides translation_prompt inside "
+                             "--llm-kwargs).")
     parser.add_argument("--asr-backend", type=str, default="fish-asr",
                         choices=get_available_asr_backends(),
                         help="ASR engine used to generate subtitles when no VTT "
@@ -634,6 +638,8 @@ def main():
             llm_kwargs = json.loads(args.llm_kwargs)
         except json.JSONDecodeError as e:
             raise ConfigurationError(descriptor("CFG_LLM_INCOMPLETE"), detail=str(e)) from e
+    if args.translation_prompt is not None and isinstance(llm_kwargs, dict):
+        llm_kwargs["translation_prompt"] = args.translation_prompt
 
     # Parse ASR kwargs from JSON string
     asr_kwargs = None

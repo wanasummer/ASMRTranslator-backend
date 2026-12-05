@@ -250,7 +250,19 @@ class CleanRoomStubServer:
         reply = "前辈，今天我们一起回家吧，别想逃走哦。"
         if "只回复：好" in usr_msg:
             reply = "好"
-        elif "剧情" in sys_msg or "摘要" in sys_msg:
+        elif usr_msg.startswith("{") and "【单片段边界与内容归属（固定规则）】" in sys_msg:
+            try:
+                seg_obj = json.loads(usr_msg)
+                idx = int(seg_obj.get("index", 0)) if isinstance(seg_obj, dict) else 0
+            except Exception:
+                idx = 0
+            sentence = (
+                "前辈，今天我们一起回家吧，外面已经没人了哦。"
+                if idx % 2 == 0
+                else "您已经逃不掉了呢，乖乖留下来陪我聊天吧。"
+            )
+            reply = json.dumps({"action": "keep", "sentences": [sentence]}, ensure_ascii=False)
+        elif "ASMR 剧情分析助手" in sys_msg:
             reply = "剧情摘要：放学后在社团教室里，后辈与前辈进行日常对话。"
         elif usr_msg.startswith("["):
             try:

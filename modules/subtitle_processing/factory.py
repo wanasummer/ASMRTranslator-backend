@@ -12,7 +12,7 @@ def _create_llm_stage(config: dict, output_dir: str | None = None) -> SubtitleSt
     capabilities = create_capabilities(
         settings, cache_dir=output_dir,
     ) if is_configured(settings) else None
-    return LLMSubtitleStage(settings, capabilities)
+    return LLMSubtitleStage(settings, capabilities, output_dir=output_dir)
 
 
 STAGES = {"llm": _create_llm_stage}

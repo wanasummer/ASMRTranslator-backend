@@ -29,6 +29,10 @@ This file governs the Python backend rooted at `main.py`, including `modules/`,
   mutation behavior in the contract.
 - Preserve stable identifiers, ordering, and metadata across stage boundaries unless
   a stage contract explicitly owns changing them.
+- Keep the Python backend strictly standalone and decoupled from frontend UI state:
+  expose complete CLI flags, Python APIs, and typed JSON payloads that operate
+  without a frontend, and never store or depend on frontend-only UI presets or
+  client preferences in backend configuration.
 - Keep Qwen Force Align and the FSMN/MeCab joint detector as separate intermediate
   pipelines, selected by the detect-stage factory. Qwen owns its configuration and
   word-timestamp sentence policy; FSMN owns speech atoms, mora estimates, and joint

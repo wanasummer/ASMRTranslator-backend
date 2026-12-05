@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 from modules.error import LLMError
 from modules.llm import LLMConfig, LLMRuntime
+from modules.llm.contracts import SegmentDecision
 from modules.llm.factory import CAPABILITIES, create_capabilities, create_capability
 from modules.llm.capabilities.capSummary import SummaryCapability
 from modules.subtitle_processing import SubtitleStageInput
@@ -22,7 +23,7 @@ class LLMArchitectureTests(unittest.TestCase):
     def test_capabilities_share_injected_runtime_and_registry_is_extensible(self):
         runtime = LLMRuntime(LLMConfig())
         capabilities = create_capabilities(LLMConfig(), runtime=runtime)
-        for capability in (capabilities.summary, capabilities.translation, capabilities.polish):
+        for capability in (capabilities.summary, capabilities.translation, capabilities.polish, capabilities.segment_optimize):
             self.assertIs(capability.runtime, runtime)
         with patch.dict(CAPABILITIES, {'custom': SummaryCapability}):
             self.assertIsInstance(create_capability('custom', runtime, LLMConfig()), SummaryCapability)
@@ -42,7 +43,9 @@ class LLMArchitectureTests(unittest.TestCase):
         config = LLMConfig(provider='openai', api_key='secret', model='test')
         capabilities = create_capabilities(config)
         capabilities.summary.summarize = AsyncMock(return_value='摘要')
-        capabilities.polish.polish = AsyncMock(return_value={7: '新文本'})
+        capabilities.segment_optimize.process = AsyncMock(
+            return_value={7: SegmentDecision(7, 'keep', ('新文本',))}
+        )
         original = VTTBlock(7, 123, 987, '旧文本', speaker='A', source_text='日语')
         result = asyncio.run(LLMSubtitleStage(config, capabilities).run_async(SubtitleStageInput((original,))))
         self.assertEqual(original.text, '旧文本')
@@ -91,7 +94,8 @@ class LLMArchitectureTests(unittest.TestCase):
                         self.assertFalse(forbidden.intersection(alias.name.split('.')), str(path))
 
     def test_invalid_configuration_is_rejected_at_boundary(self):
-        for settings in ({'batch_size': 0}, {'timeout': -1}, {'max_tokens': 0}, {'max_retries': -1}):
+        for settings in ({'batch_size': 0}, {'timeout': -1}, {'max_tokens': 0}, {'max_retries': -1},
+                         {'max_concurrent': 0}, {'translation_prompt': 123}):
             with self.subTest(settings=settings), self.assertRaises(ValueError):
                 LLMConfig(**settings)
 

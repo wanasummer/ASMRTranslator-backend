@@ -198,6 +198,27 @@ TTS_READABILITY_RULES = """
 """
 
 
+def build_tts_tag_rules(tts_backend: str = "", tts_model: str = "") -> str:
+    """Return engine-specific emotion/voice tag rules for prompt composition."""
+    if tts_backend == "fish-audio":
+        return """【目标 TTS 语气标签规则（Fish Audio）】
+可在每句中文台词句首添加一个最贴合语气的英文方括号标签，必须反映“这一句话应该以什么状态说出来”：
+- 情绪类：[angry]、[sad]、[happy]、[excited]、[surprised]、[fearful]、[anxious]、[embarrassed]
+- 表达意图：[comforting]、[affectionate]、[playful]、[teasing]、[hesitant]、[serious]
+- 发声方式：[whispering]、[softly]、[laughing]、[sighing]、[pause]
+原则：优先使用 [laughing]/[sighing]/[pause] 与强烈情绪或互动意图标签；普通陈述句/问句或无法确定时不加标签；绝不输出裸标签（如 whispering 你好）或括号外自造标签；标签与文本之间留一个空格，如 `[whispering] 你还醒着吗？`。"""
+    if tts_backend == "minimax-tts" and tts_model in ("speech-2.8-hd", "speech-2.8-turbo"):
+        tags = "\n".join(f"* {t}" for t in _MINIMAX_TAGS)
+        return f"""【目标 TTS 语气词标签规则（MiniMax speech-2.8）】
+目标引擎支持以下语气词标签，仅在台词实际出现对应声音效果时插在发生位置（而非句首）：
+{tags}
+不要添加不在列表中的情绪标签（如 [whispering] / [happy]）；普通句子或无法确定时不加标签。"""
+    return """【目标 TTS 语气标签规则】
+当前目标 TTS 引擎不支持任何情绪或声音标签：
+- 严禁添加任何英文情绪标签（如 [whispering]、[happy]）、方括号标签、圆括号声音标签（如 (laughs)）、说话人前缀或舞台说明。
+- 只输出纯中文台词文本。"""
+
+
 def build_polish_system(summary: str, tts_backend: str = "",
                         tts_model: str = "") -> str:
     """Pick the phase-2 system prompt matching the TTS backend's tag support.

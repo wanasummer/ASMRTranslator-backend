@@ -2,12 +2,13 @@
 
 from dataclasses import dataclass
 from .config import LLMConfig
-from .contracts import Summary, Translation, Polish, Restructure, TextGenerator
+from .contracts import Summary, Translation, Polish, Restructure, SegmentOptimize, TextGenerator
 from .runtime import LLMRuntime
 from .capabilities.capSummary import SummaryCapability
 from .capabilities.capTranslation import TranslationCapability
 from .capabilities.capPolish import PolishCapability
 from .capabilities.capRestructure import RestructureCapability
+from .capabilities.capSegmentOptimize import SegmentOptimizeCapability
 
 
 CAPABILITIES = {
@@ -15,6 +16,7 @@ CAPABILITIES = {
     "translation": TranslationCapability,
     "polish": PolishCapability,
     "restructure": RestructureCapability,
+    "segment_optimize": SegmentOptimizeCapability,
 }
 
 
@@ -25,9 +27,10 @@ class LLMCapabilities:
     translation: Translation
     polish: Polish
     restructure: Restructure
+    segment_optimize: SegmentOptimize
 
 
-def create_capability(name: str, runtime: TextGenerator, config: LLMConfig) -> Summary | Translation | Polish | Restructure:
+def create_capability(name: str, runtime: TextGenerator, config: LLMConfig) -> Summary | Translation | Polish | Restructure | SegmentOptimize:
     try:
         factory = CAPABILITIES[name]
     except KeyError as error:
@@ -44,4 +47,5 @@ def create_capabilities(config: LLMConfig, cache_dir: str | None = None, *,
         create_capability("translation", runtime, config),
         create_capability("polish", runtime, config),
         create_capability("restructure", runtime, config),
+        create_capability("segment_optimize", runtime, config),
     )

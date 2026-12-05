@@ -17,7 +17,8 @@ def public_settings(value: Any) -> Any:
     if isinstance(value, dict):
         return {key: public_settings(item) for key, item in value.items()
                 if key not in ("transport", "_transport", "client", "adapter", "proxy_provider",
-                               "timeout", "max_retries", "batch_size", "min_interval_sec")
+                               "timeout", "max_retries", "batch_size", "max_concurrent",
+                               "min_interval_sec")
                 if not any(word in key.lower() for word in
                            ("key", "token", "secret", "password", "authorization"))}
     if isinstance(value, (list, tuple)):

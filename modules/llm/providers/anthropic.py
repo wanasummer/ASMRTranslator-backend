@@ -1,6 +1,10 @@
 """Anthropic Messages protocol."""
+from urllib.parse import urlsplit
 from ..config import LLMConnectionConfig
 from .parsing import parse_response
+
+_ANTHROPIC_CACHE_MIN_CHARS = 2048
+
 
 class AnthropicProvider:
     def __init__(self, config: LLMConnectionConfig):
@@ -15,9 +19,15 @@ class AnthropicProvider:
         return {'Content-Type': 'application/json', 'x-api-key': self.cfg.api_key,
                 'anthropic-version': '2023-06-01'}
 
+    def _is_official_anthropic(self) -> bool:
+        return urlsplit(self.cfg.resolved_base()).hostname == 'api.anthropic.com'
+
     def payload(self, system: str, user: str, max_tokens: int | None = None) -> dict:
+        system_field: str | list[dict] = system
+        if self._is_official_anthropic() and len(system) >= _ANTHROPIC_CACHE_MIN_CHARS:
+            system_field = [{'type': 'text', 'text': system, 'cache_control': {'type': 'ephemeral'}}]
         return {'model': self.cfg.model, 'max_tokens': max_tokens or self.cfg.max_tokens,
-                'system': system, 'messages': [{'role': 'user', 'content': user}],
+                'system': system_field, 'messages': [{'role': 'user', 'content': user}],
                 'thinking': {'type': 'disabled'}}
 
     def parse(self, value) -> str:

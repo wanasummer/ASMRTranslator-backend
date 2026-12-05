@@ -752,7 +752,7 @@ def run_pipeline(
             # ASR slice discarded for lacking a Chinese translation. Abort with a
             # clear message rather than crash on zero-sized chunk math below.
             raise ValueError(
-                "没有可用于配音的字幕块（字幕为空，或 ASR 片段全部未能翻译为中文而被丢弃）。"
+                "没有可用于配音的字幕块（字幕为空，或全部片段已按翻译 Prompt 决策删除/未能翻译）。"
             )
 
         if tts_backend == "subtitles-only":
@@ -793,7 +793,9 @@ def run_pipeline(
         # Export the optimized subtitles as a standalone WebVTT file (only when
         # the LLM actually rewrote something; otherwise there is nothing to show).
         if enhance_stats and enhance_stats.get("enabled") and (
-            enhance_stats.get("rewritten", 0) > 0 or enhance_stats.get("translated", 0) > 0
+            enhance_stats.get("rewritten", 0) > 0
+            or enhance_stats.get("translated", 0) > 0
+            or enhance_stats.get("deleted", 0) > 0
         ):
             try:
                 opt_path = _write_optimized_subtitles(output_dir, blocks)
