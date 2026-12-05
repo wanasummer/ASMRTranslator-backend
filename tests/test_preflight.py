@@ -142,12 +142,12 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_llm_probe_uses_production_client_contract(self):
         config = {
-            "llmProvider": "anthropic",
-            "llmBaseUrl": "https://api.deepseek.com/anthropic",
-            "llmApiKey": "secret",
-            "llmModel": "deepseek-chat",
-            "ttsBackend": "fish-audio",
-            "fishModel": "s2.1-pro-free",
+            "llm_provider": "anthropic",
+            "llm_base_url": "https://api.deepseek.com/anthropic",
+            "llm_api_key": "secret",
+            "llm_model": "deepseek-chat",
+            "tts_backend": "fish-audio",
+            "fish_model": "s2.1-pro-free",
         }
         with patch("modules.preflight.LLMRuntime") as client_type:
             client_type.return_value.check_connection = AsyncMock(return_value="好")
@@ -160,7 +160,7 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(llm_config.model, "deepseek-chat")
 
     async def test_llm_probe_reports_busy_or_rate_limited_service(self):
-        config = {"llmProvider": "openai", "llmApiKey": "secret", "llmModel": "gemini-3.5-flash"}
+        config = {"llm_provider": "openai", "llm_api_key": "secret", "llm_model": "gemini-3.5-flash"}
         for status, expected in ((503, "暂时繁忙"), (429, "频率或额度上限")):
             with self.subTest(status=status):
                 error = LLMError(f"openai LLM returned {status}")
@@ -186,16 +186,16 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
             return real_async_client(**kwargs)
 
         config = {
-            "asrEngine": "common-asr",
-            "asrBaseUrl": "http://127.0.0.1",
-            "asrPort": 8000,
-            "asrCustomApiKey": "",
+            "asr_engine": "common-asr",
+            "asr_base_url": "http://127.0.0.1",
+            "asr_port": 8000,
+            "asr_custom_api_key": "",
         }
         with patch("modules.preflight.httpx.AsyncClient", side_effect=client_factory):
             await preflight._check_asr(config)
 
     async def test_edge_tts_rejects_an_unknown_selected_voice(self):
-        config = {"ttsBackend": "edge-tts", "edgeVoice": "missing"}
+        config = {"tts_backend": "edge-tts", "edge_voice": "missing"}
         with patch("modules.preflight.edge_tts.list_voices", new=AsyncMock(return_value=[
             {"ShortName": "zh-CN-XiaoxiaoNeural"},
         ])):
@@ -218,12 +218,12 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
 
         with patch("modules.preflight.httpx.AsyncClient", side_effect=client_factory):
             await preflight._check_asr({
-                "asrEngine": "qwen-audio-3.1-asr-flash",
-                "qwenAsrApiKey": "qwen-key",
-                "qwenAsrWorkspaceId": "workspace",
+                "asr_engine": "qwen-audio-3.1-asr-flash",
+                "qwen_asr_api_key": "qwen-key",
+                "qwen_asr_workspace_id": "workspace",
             })
-            await preflight._check_asr({"asrEngine": "mimo-asr", "mimoAsrApiKey": "mimo-key"})
-            await preflight._check_asr({"asrEngine": "deepseek-asr", "deepseekAsrApiKey": "ds-key"})
+            await preflight._check_asr({"asr_engine": "mimo-asr", "mimo_asr_api_key": "mimo-key"})
+            await preflight._check_asr({"asr_engine": "deepseek-asr", "deepseek_asr_api_key": "ds-key"})
         self.assertEqual(seen[0][2], "Bearer qwen-key")
         self.assertIn("workspace.cn-beijing.maas.aliyuncs.com", seen[0][0])
         self.assertEqual(seen[1][1], "mimo-key")
@@ -233,8 +233,8 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
     async def test_qwen_asr_requires_workspace_id(self):
         with self.assertRaisesRegex(preflight.PreflightError, "Workspace ID"):
             await preflight._check_asr({
-                "asrEngine": "qwen-audio-3.1-asr-flash",
-                "qwenAsrApiKey": "qwen-key",
+                "asr_engine": "qwen-audio-3.1-asr-flash",
+                "qwen_asr_api_key": "qwen-key",
             })
 
     async def test_fun_asr_does_not_require_workspace_id(self):
@@ -252,9 +252,9 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
 
         with patch("modules.preflight.httpx.AsyncClient", side_effect=client_factory):
             await preflight._check_asr({
-                "asrEngine": "fun-asr",
-                "qwenAsrApiKey": "qwen-key",
-                "qwenAsrWorkspaceId": "",
+                "asr_engine": "fun-asr",
+                "qwen_asr_api_key": "qwen-key",
+                "qwen_asr_workspace_id": "",
             })
 
     async def test_fish_tts_probe_only_does_not_require_a_voice(self):
@@ -270,9 +270,9 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
 
         with patch("modules.preflight.httpx.AsyncClient", side_effect=client_factory):
             await preflight._check_tts({
-                "ttsBackend": "fish-audio",
-                "fishApiKey": "key",
-                "probeOnly": True,
+                "tts_backend": "fish-audio",
+                "fish_api_key": "key",
+                "probe_only": True,
             })
 
     async def test_minimax_tts_probe_only_does_not_require_a_voice(self):
@@ -288,10 +288,28 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
 
         with patch("modules.preflight.httpx.AsyncClient", side_effect=client_factory):
             await preflight._check_tts({
-                "ttsBackend": "minimax-tts",
-                "minimaxApiKey": "key",
-                "probeOnly": True,
+                "tts_backend": "minimax-tts",
+                "minimax_api_key": "key",
+                "probe_only": True,
             })
+
+    async def test_run_preflight_check_accepts_canonical_snake_case_payload(self):
+        real_async_client = httpx.AsyncClient
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            self.assertEqual(str(request.url), "https://api.deepseek.com/models")
+            return httpx.Response(200, json={"data": []})
+
+        def client_factory(**kwargs):
+            kwargs["transport"] = httpx.MockTransport(handler)
+            return real_async_client(**kwargs)
+
+        with patch("modules.preflight.httpx.AsyncClient", side_effect=client_factory):
+            result = await preflight.run_preflight_check("asr", {
+                "asr_engine": "deepseek-asr",
+                "deepseek_asr_api_key": "ds-key",
+            })
+        self.assertTrue(result.success, result.message)
 
     def test_payload_requires_a_config_object(self):
         self.assertEqual(

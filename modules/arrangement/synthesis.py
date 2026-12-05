@@ -17,8 +17,9 @@ def resolve_voice(edit: dict, config: dict, kwargs: dict, overrides: dict | None
     resolved ``{ttsBackend, rate, edgePitch, kwargs}`` of each fragment profile.
     """
     if fragment_tts(edit) is None:
-        return TtsVoice(config.get("ttsBackend", "edge-tts"), config.get("rate", "+0%"),
-                        config.get("edgePitch", "+0Hz"), kwargs)
+        backend = config.get("tts_backend") or config.get("ttsBackend", "edge-tts")
+        edge_pitch = config.get("edge_pitch") or config.get("edgePitch", "+0Hz")
+        return TtsVoice(backend, config.get("rate", "+0%"), edge_pitch, kwargs)
     override = (overrides or {}).get(str(edit["index"]))
     if not isinstance(override, dict) or not override.get("ttsBackend"):
         raise ArrangementError(f"片段 {edit['index']} 的单独配音配置未能解析")

@@ -26,14 +26,39 @@ class SubtitleOptimizer(Protocol):
     async def restructure(self, rows: Sequence[TimedSourceRow], summary: str, instruction: str) -> RestructurePlan: ...
 
 
+_CONFIG_ALIASES = (
+    ("llmProvider", "llm_provider"),
+    ("llmBaseUrl", "llm_base_url"),
+    ("llmApiKey", "llm_api_key"),
+    ("llmModel", "llm_model"),
+    ("ttsBackend", "tts_backend"),
+    ("minimaxModel", "minimax_model"),
+    ("fishModel", "fish_model"),
+)
+
+
+def _normalize_optimizer_config(config: dict) -> dict[str, object]:
+    normalized = dict(config)
+    for camel, snake in _CONFIG_ALIASES:
+        if snake not in normalized and camel in normalized:
+            normalized[snake] = normalized[camel]
+    return normalized
+
+
 def create_optimizer(config: dict) -> SubtitleOptimizer:
-    cfg = LLMConfig(provider=config.get("llmProvider", ""),
-                    base_url=config.get("llmBaseUrl", ""),
-                    api_key=config.get("llmApiKey", ""), model=config.get("llmModel", ""),
-                    tts_backend=config.get("ttsBackend", ""),
-                    tts_model=config.get("minimaxModel", "") if config.get("ttsBackend") == "minimax-tts" else config.get("fishModel", ""))
+    resolved = _normalize_optimizer_config(config)
+    tts_backend = str(resolved.get("tts_backend", "") or "")
+    tts_model = resolved.get("minimax_model", "") if tts_backend == "minimax-tts" else resolved.get("fish_model", "")
+    cfg = LLMConfig(
+        provider=str(resolved.get("llm_provider", "") or ""),
+        base_url=str(resolved.get("llm_base_url", "") or ""),
+        api_key=str(resolved.get("llm_api_key", "") or ""),
+        model=str(resolved.get("llm_model", "") or ""),
+        tts_backend=tts_backend,
+        tts_model=str(tts_model or ""),
+    )
     if not is_configured(cfg):
-        raise ArrangementError("请先在识别与实验设置中配置字幕优化大模型")
+        raise ArrangementError("文字大模型未配置完整（需要 provider、model 与 api_key）")
     return create_subtitle_editor(cfg)
 
 

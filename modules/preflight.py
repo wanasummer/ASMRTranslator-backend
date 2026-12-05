@@ -37,6 +37,57 @@ class PreflightResult:
         return {"success": self.success, "message": self.message}
 
 
+_CAMEL_TO_SNAKE: tuple[tuple[str, str], ...] = (
+    ("llmProvider", "llm_provider"),
+    ("llmBaseUrl", "llm_base_url"),
+    ("llmApiKey", "llm_api_key"),
+    ("llmModel", "llm_model"),
+    ("ttsBackend", "tts_backend"),
+    ("fishModel", "fish_model"),
+    ("minimaxModel", "minimax_model"),
+    ("asrEngine", "asr_engine"),
+    ("asrApiKey", "asr_api_key"),
+    ("qwenAsrApiKey", "qwen_asr_api_key"),
+    ("qwenAsrWorkspaceId", "qwen_asr_workspace_id"),
+    ("mimoAsrApiKey", "mimo_asr_api_key"),
+    ("deepseekAsrApiKey", "deepseek_asr_api_key"),
+    ("asrBaseUrl", "asr_base_url"),
+    ("asrPort", "asr_port"),
+    ("asrCustomApiKey", "asr_custom_api_key"),
+    ("chickenRiceBaseUrl", "chicken_rice_base_url"),
+    ("chickenRicePort", "chicken_rice_port"),
+    ("chickenRiceApiKey", "chicken_rice_api_key"),
+    ("chickenRiceTranslationEnabled", "chicken_rice_translation_enabled"),
+    ("chickenRiceVadEnabled", "chicken_rice_vad_enabled"),
+    ("probeOnly", "probe_only"),
+    ("commonTtsManifest", "common_tts_manifest"),
+    ("commonTtsBaseUrl", "common_tts_base_url"),
+    ("commonTtsApiKey", "common_tts_api_key"),
+    ("commonTtsParameters", "common_tts_parameters"),
+    ("edgeVoice", "edge_voice"),
+    ("fishApiKey", "fish_api_key"),
+    ("fishReferenceId", "fish_reference_id"),
+    ("minimaxApiKey", "minimax_api_key"),
+    ("minimaxVoice", "minimax_voice"),
+    ("mimoApiKey", "mimo_api_key"),
+    ("indexTtsOptions", "index_tts_options"),
+    ("indexTtsReferenceAudio", "index_tts_reference_audio"),
+    ("indexTtsBaseUrl", "index_tts_base_url"),
+    ("indexTtsPort", "index_tts_port"),
+    ("qwenAlignEndpoint", "qwen_align_endpoint"),
+    ("uvrEndpoint", "uvr_endpoint"),
+)
+
+
+def _normalize_config(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Normalize boundary config payloads onto canonical backend snake_case keys."""
+    normalized = dict(raw)
+    for camel, snake in _CAMEL_TO_SNAKE:
+        if snake not in normalized and camel in normalized:
+            normalized[snake] = normalized[camel]
+    return normalized
+
+
 def _text(config: Mapping[str, Any], key: str) -> str:
     value = config.get(key, "")
     return str(value).strip() if value is not None else ""
@@ -83,12 +134,12 @@ def _raise_for_status(response: httpx.Response, label: str) -> None:
 
 async def _check_llm(config: Mapping[str, Any]) -> None:
     llm_config = LLMConfig(
-        provider=_text(config, "llmProvider"),
-        base_url=_text(config, "llmBaseUrl"),
-        api_key=_text(config, "llmApiKey"),
-        model=_text(config, "llmModel"),
-        tts_backend=_text(config, "ttsBackend"),
-        tts_model=_text(config, "fishModel") or _text(config, "minimaxModel"),
+        provider=_text(config, "llm_provider"),
+        base_url=_text(config, "llm_base_url"),
+        api_key=_text(config, "llm_api_key"),
+        model=_text(config, "llm_model"),
+        tts_backend=_text(config, "tts_backend"),
+        tts_model=_text(config, "fish_model") or _text(config, "minimax_model"),
     )
     if not is_configured(llm_config):
         raise PreflightError("大模型配置不完整，请填写 Provider、模型和 API Key")
@@ -106,9 +157,9 @@ async def _check_llm(config: Mapping[str, Any]) -> None:
 
 
 async def _check_asr(config: Mapping[str, Any]) -> None:
-    engine = _text(config, "asrEngine")
+    engine = _text(config, "asr_engine")
     if engine == "fish-asr":
-        api_key = _text(config, "asrApiKey")
+        api_key = _text(config, "asr_api_key")
         if not api_key:
             raise PreflightError("Fish ASR API Key 未配置")
         async with async_client(client_factory=httpx.AsyncClient, timeout=120.0) as client:
@@ -120,10 +171,10 @@ async def _check_asr(config: Mapping[str, Any]) -> None:
         _raise_for_status(response, "Fish ASR")
         return
     if engine in {"qwen-audio-3.1-asr-flash", "fun-asr"}:
-        api_key = _text(config, "qwenAsrApiKey")
+        api_key = _text(config, "qwen_asr_api_key")
         if not api_key:
             raise PreflightError("千问 ASR API Key 未配置")
-        workspace_id = _text(config, "qwenAsrWorkspaceId")
+        workspace_id = _text(config, "qwen_asr_workspace_id")
         if engine == "qwen-audio-3.1-asr-flash" and not workspace_id:
             raise PreflightError("百炼 Workspace ID 未配置")
         adapter = (
@@ -137,7 +188,7 @@ async def _check_asr(config: Mapping[str, Any]) -> None:
             raise PreflightError(str(exc)) from exc
         return
     if engine == "mimo-asr":
-        api_key = _text(config, "mimoAsrApiKey")
+        api_key = _text(config, "mimo_asr_api_key")
         if not api_key:
             raise PreflightError("MiMo ASR API Key 未配置")
         async with async_client(client_factory=httpx.AsyncClient, timeout=120.0) as client:
@@ -148,7 +199,7 @@ async def _check_asr(config: Mapping[str, Any]) -> None:
         _raise_for_status(response, "MiMo ASR")
         return
     if engine == "deepseek-asr":
-        api_key = _text(config, "deepseekAsrApiKey")
+        api_key = _text(config, "deepseek_asr_api_key")
         if not api_key:
             raise PreflightError("DeepSeek ASR API Key 未配置")
         async with async_client(client_factory=httpx.AsyncClient, timeout=120.0) as client:
@@ -160,7 +211,7 @@ async def _check_asr(config: Mapping[str, Any]) -> None:
         return
     if engine == "moss-transcribe-diarize":
         from .analysis_plugins import validate_endpoint
-        endpoint = validate_endpoint(_endpoint(_text(config, "asrBaseUrl"), _port(config, "asrPort")))
+        endpoint = validate_endpoint(_endpoint(_text(config, "asr_base_url"), _port(config, "asr_port")))
         async with async_client(client_factory=httpx.AsyncClient, timeout=120.0) as client:
             response = await client.get(endpoint + "/health")
         _raise_for_status(response, "MOSS")
@@ -172,11 +223,11 @@ async def _check_asr(config: Mapping[str, Any]) -> None:
     if engine != "common-asr":
         raise PreflightError(f"不支持的 ASR 引擎：{engine or '未配置'}")
 
-    endpoint = _endpoint(_text(config, "asrBaseUrl"), _port(config, "asrPort"))
+    endpoint = _endpoint(_text(config, "asr_base_url"), _port(config, "asr_port"))
     async with async_client(client_factory=httpx.AsyncClient, timeout=120.0) as client:
         response = await client.get(
             f"{endpoint}/health",
-            headers=_headers(_text(config, "asrCustomApiKey")),
+            headers=_headers(_text(config, "asr_custom_api_key")),
         )
     _raise_for_status(response, "自定义 ASR")
     payload = response.json()
@@ -189,13 +240,13 @@ async def _check_asr(config: Mapping[str, Any]) -> None:
 
 async def _check_chickenrice(config: Mapping[str, Any]) -> None:
     endpoint = _endpoint(
-        _text(config, "chickenRiceBaseUrl"),
-        _port(config, "chickenRicePort"),
+        _text(config, "chicken_rice_base_url"),
+        _port(config, "chicken_rice_port"),
     )
     async with async_client(client_factory=httpx.AsyncClient, timeout=120.0) as client:
         response = await client.get(
             f"{endpoint}/health",
-            headers=_headers(_text(config, "chickenRiceApiKey")),
+            headers=_headers(_text(config, "chicken_rice_api_key")),
         )
     _raise_for_status(response, "海南鸡服务")
     payload = response.json()
@@ -204,22 +255,22 @@ async def _check_chickenrice(config: Mapping[str, Any]) -> None:
     capabilities = payload.get("capabilities") or {}
     if not capabilities.get("japanese_asr"):
         raise PreflightError("海南鸡服务：缺少日语 ASR 能力")
-    if bool(config.get("chickenRiceTranslationEnabled", False)) and not capabilities.get("chinese_translation"):
+    if bool(config.get("chicken_rice_translation_enabled", False)) and not capabilities.get("chinese_translation"):
         raise PreflightError("海南鸡服务：缺少海南鸡翻译能力")
-    if bool(config.get("chickenRiceVadEnabled", False)) and not capabilities.get("chickenrice_vad"):
+    if bool(config.get("chicken_rice_vad_enabled", False)) and not capabilities.get("chickenrice_vad"):
         raise PreflightError("海南鸡服务：缺少海南鸡专属 VAD 能力")
 
 
 async def _check_tts(config: Mapping[str, Any]) -> None:
-    backend = _text(config, "ttsBackend")
+    backend = _text(config, "tts_backend")
     if backend == "subtitles-only":
         return
-    probe_only = bool(config.get("probeOnly", False))
+    probe_only = bool(config.get("probe_only", False))
     if backend == "common-tts":
         from .tts.common_tts_adapter import CommonTTSAdapter
-        adapter = CommonTTSAdapter(manifest=config.get("commonTtsManifest", {}),
-            base_url=_text(config, "commonTtsBaseUrl"), api_key=_text(config, "commonTtsApiKey"),
-            parameters=config.get("commonTtsParameters", {}),
+        adapter = CommonTTSAdapter(manifest=config.get("common_tts_manifest", {}),
+            base_url=_text(config, "common_tts_base_url"), api_key=_text(config, "common_tts_api_key"),
+            parameters=config.get("common_tts_parameters", {}),
             validate_parameters=not probe_only)
         if not probe_only:
             adapter.validate_reference_assets()
@@ -230,14 +281,14 @@ async def _check_tts(config: Mapping[str, Any]) -> None:
             "https://speech.platform.bing.com",
             lambda connection: edge_tts.list_voices(**connection.request_options),
         )
-        selected = _text(config, "edgeVoice")
+        selected = _text(config, "edge_voice")
         if selected and not any(voice.get("ShortName") == selected for voice in voices):
             raise PreflightError("Edge TTS 中不存在所选音色")
         return
 
     if backend == "fish-audio":
-        api_key = _text(config, "fishApiKey")
-        reference_id = _text(config, "fishReferenceId")
+        api_key = _text(config, "fish_api_key")
+        reference_id = _text(config, "fish_reference_id")
         if not api_key or (not probe_only and not reference_id):
             raise PreflightError("Fish Audio API Key 或音色未配置")
         async with async_client(client_factory=httpx.AsyncClient, timeout=180.0) as client:
@@ -256,8 +307,8 @@ async def _check_tts(config: Mapping[str, Any]) -> None:
         return
 
     if backend == "minimax-tts":
-        api_key = _text(config, "minimaxApiKey")
-        voice = _text(config, "minimaxVoice")
+        api_key = _text(config, "minimax_api_key")
+        voice = _text(config, "minimax_voice")
         if not api_key or (not probe_only and not voice):
             raise PreflightError("MiniMax API Key 或音色未配置")
         async with async_client(client_factory=httpx.AsyncClient, timeout=120.0) as client:
@@ -274,7 +325,7 @@ async def _check_tts(config: Mapping[str, Any]) -> None:
         return
 
     if backend == "mimo-tts":
-        api_key = _text(config, "mimoApiKey")
+        api_key = _text(config, "mimo_api_key")
         if not api_key:
             raise PreflightError("MiMo TTS API Key 未配置")
         async with async_client(client_factory=httpx.AsyncClient, timeout=120.0) as client:
@@ -289,14 +340,14 @@ async def _check_tts(config: Mapping[str, Any]) -> None:
         from .tts.indextts_options import IndexTTSOptions
         if not probe_only:
             try:
-                options = IndexTTSOptions.from_dict(config.get("indexTtsOptions", {}))
+                options = IndexTTSOptions.from_dict(config.get("index_tts_options", {}))
             except ValueError as exc:
                 raise PreflightError(str(exc)) from exc
-            if options.voice_source == "reference" and not _text(config, "indexTtsReferenceAudio"):
+            if options.voice_source == "reference" and not _text(config, "index_tts_reference_audio"):
                 raise PreflightError("IndexTTS 固定音色参考音频未配置")
         endpoint = _endpoint(
-            _text(config, "indexTtsBaseUrl"),
-            _port(config, "indexTtsPort"),
+            _text(config, "index_tts_base_url"),
+            _port(config, "index_tts_port"),
         )
         async with async_client(client_factory=httpx.AsyncClient, timeout=120.0) as client:
             response = await client.get(f"{endpoint}/config")
@@ -325,12 +376,12 @@ async def _check_vad(config):
 
 async def _check_alignment(config):
     await _check_analysis(config, service="qwen-force-align", api_version="qwen-force-align/1",
-                          key="qwenAlignEndpoint", default="http://127.0.0.1:8007")
+                          key="qwen_align_endpoint", default="http://127.0.0.1:8007")
 
 
 async def _check_uvr(config):
     await _check_analysis(config, service="uvr", api_version="uvr/1",
-                          key="uvrEndpoint", default="http://127.0.0.1:8008")
+                          key="uvr_endpoint", default="http://127.0.0.1:8008")
 
 
 _CHECKS: dict[str, Callable[[Mapping[str, Any]], Awaitable[None]]] = {
@@ -349,7 +400,7 @@ async def run_preflight_check(service: str, config: Mapping[str, Any]) -> Prefli
     if check is None:
         return PreflightResult(False, f"不支持的预检服务：{service or '未指定'}")
     try:
-        await check(config)
+        await check(_normalize_config(config))
         return PreflightResult(True, "本地 ASMR VAD 模型已就绪" if service == "vad" else "配置正确，服务连接正常")
     except PreflightError as exc:
         return PreflightResult(False, str(exc))
