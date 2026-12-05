@@ -48,7 +48,7 @@ class SubtitlesOnlyPipelineTest(unittest.TestCase):
                 "modules.pipeline.split_audio", "modules.pipeline.generate_tts",
                 "modules.pipeline.build_tts_handler_chain", "modules.pipeline.create_segment_builder",
                 "modules.pipeline.align_tts_to_original", "modules.pipeline.join_audio",
-                "modules.pipeline.get_audio_duration", "modules.pipeline.mark_interjection_skips",
+                "modules.pipeline.get_audio_duration",
                 "modules.audio_metadata.create_metadata_reader", "modules.audio_metadata.write_audio_metadata",
             ]
             mocked = [stack.enter_context(patch(target)) for target in forbidden]
@@ -128,8 +128,6 @@ class SubtitlesOnlyPipelineTest(unittest.TestCase):
                         asr_backend="fish-asr",
                         asr_kwargs={"api_key": "asr-key", "language": "ja"},
                         llm_kwargs=llm_kwargs,
-                        japanese_clean_enabled=False,
-                        non_japanese_filter_enabled=False,
                     )
                 self.assertEqual(fake_http.calls, [])
                 content = read_text(result["final_vtt"])

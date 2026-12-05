@@ -60,10 +60,6 @@ This file governs the Python backend rooted at `main.py`, including `modules/`,
   Capabilities consume typed text rows and an injected text-generation port;
   they must not import pipeline, audio, or subtitle domain modules. Subtitle
   timing and business orchestration belong in `modules/subtitle_processing/`.
-- Keep subtitle and text cleaning policies in `modules/cleaning/`, with one
-  independently toggleable capability per `capabilities/capXxx/` directory
-  (`capNonJapaneseFilter`, `capJapaneseClean`, `capInterjectionSkip`) backed by
-  its own `Config`.
 - Keep studio arrangement (draft state, subtitle optimization, TTS regeneration,
   audio plan and renderer) in `modules/arrangement/`. Code outside the package
   imports only from `modules.arrangement`; `editor.py` only dispatches sidecar

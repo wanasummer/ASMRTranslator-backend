@@ -146,7 +146,7 @@ class PackagedWorkflowTests(PackagedSidecarTestCase):
         )
         self.assertTrue(hq_mp3.is_file() and hq_mp3.stat().st_size > 1000)
 
-    def test_no_subtitle_native_vad_asr_mecab_cleaning_and_dual_mode(self) -> None:
+    def test_no_subtitle_native_vad_asr_and_dual_mode(self) -> None:
         fixture = self.create_user_project()
         out_dir = fixture.project_dir / "generated" / "assets" / "01導入_B"
 

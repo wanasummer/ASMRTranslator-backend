@@ -25,7 +25,6 @@ class MossDocumentResult:
     timeline_source: str = "model"
     raw_response: dict | None = None
     preserve_source_timeline: bool = True
-    japanese_cleanup_required: bool = False
 
 
 def _owns(parent: AsrSlice | None, time_ms: float) -> bool:

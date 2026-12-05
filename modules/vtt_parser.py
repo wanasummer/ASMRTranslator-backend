@@ -31,8 +31,7 @@ class VTTBlock:
     speaker: Optional[str] = None
     speaker_confidence: Optional[float] = None
     # Interjection marker: when True the translation TTS is skipped and the
-    # original audio is kept for this span (set by the pipeline's
-    # mark_interjection_skips before splitting).
+    # original audio is kept for this span (set by LLM segment decisions).
     skip_tts: bool = False
     asr_slice: AsrSlice | None = None
     source_text: str = ""

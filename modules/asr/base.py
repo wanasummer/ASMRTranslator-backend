@@ -58,9 +58,8 @@ class ASRAdapter(ABC):
 class DocumentASRAdapter(Protocol):
     """Structural contract for services returning a recording-level document.
 
-    An implementation may process caller-provided VAD slices internally. Results
-    may set japanese_cleanup_required=False when they own the complete boundary
-    before subtitle translation; native timeline ownership is independent.
+    An implementation may process caller-provided VAD slices internally; native
+    timeline ownership is independent.
     """
 
     def uses_project_vad(self) -> bool:

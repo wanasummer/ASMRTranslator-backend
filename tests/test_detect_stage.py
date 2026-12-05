@@ -390,27 +390,34 @@ class PipelineHandoffTests(unittest.TestCase):
         class StopAfterHandoff(Exception):
             pass
 
-        cleaner = Mock(name="cleaner")
-        cleaner.clean.side_effect = StopAfterHandoff()
+        captured_blocks = []
+
+        def stop_at_subtitle_stage(blocks, config, **kwargs):
+            captured_blocks.extend(blocks)
+            raise StopAfterHandoff()
+
         with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
             analysis = stack.enter_context(patch("modules.vad.stage.run_analysis_stage"))
             legacy_vad = stack.enter_context(patch("modules.pipeline._run_vad_stage"))
             stack.enter_context(patch("modules.asr.create_asr", return_value=adapter))
             stack.enter_context(patch("modules.detect.create_detect_stage", return_value=stage))
-            stack.enter_context(patch("modules.pipeline._create_japanese_cleaner_with_fallback", return_value=cleaner))
+            stack.enter_context(patch(
+                "modules.subtitle_processing.create_subtitle_stage",
+                side_effect=subtitle_stage_factory(stop_at_subtitle_stage),
+            ))
             with self.assertRaises(PipelineError) as failure:
                 run_pipeline("unused.wav", "", directory, asr_backend="chickenrice",
-                             asr_kwargs={"language": "ja"}, detect_enabled=True)
+                             asr_kwargs={"language": "ja"}, llm_kwargs={"api_key": "test", "model": "test"},
+                             detect_enabled=True)
             self.assertIsInstance(failure.exception.cause, StopAfterHandoff)
         analysis.assert_not_called()
         legacy_vad.assert_not_called()
         adapter.transcribe_document.assert_awaited_once_with("unused.wav", [])
         self.assertEqual(stage.run.call_args.args[0].asr_blocks, (source,))
-        self.assertEqual(cleaner.clean.call_args.args[0], [detected])
+        self.assertEqual(captured_blocks, [detected])
 
-    def test_detect_runs_before_cleaner_and_translation_keeps_its_timeline(self):
+    def test_detect_runs_before_translation_and_keeps_its_timeline(self):
         from modules.pipeline import run_pipeline
-        from modules.cleaning import RegexJapaneseCleaner
 
         slices, analysis = analyze_regions([SpeechRegion(1, 3)], {})
         parent = VTTBlock(
@@ -445,15 +452,7 @@ class PipelineHandoffTests(unittest.TestCase):
         fake_stage.run.return_value = DetectStageResult(
             (detected_block,), {"alignedSlices": 1}
         )
-        cleaner = RegexJapaneseCleaner()
-        cleaner_inputs, translator_inputs, captured = [], [], []
-
-        class RecordingCleaner:
-            name = cleaner.name
-
-            def clean(self, blocks):
-                cleaner_inputs.extend(blocks)
-                return cleaner.clean(blocks)
+        translator_inputs, captured = [], []
 
         class StopAfterHandoff(Exception):
             pass
@@ -479,10 +478,6 @@ class PipelineHandoffTests(unittest.TestCase):
                 "modules.asr_engine.transcribe_slices", return_value=[parent]
             ))
             stack.enter_context(patch(
-                "modules.pipeline._create_japanese_cleaner_with_fallback",
-                return_value=RecordingCleaner(),
-            ))
-            stack.enter_context(patch(
                 "modules.subtitle_processing.create_subtitle_stage", side_effect=subtitle_stage_factory(translate)
             ))
             stack.enter_context(patch(
@@ -506,7 +501,6 @@ class PipelineHandoffTests(unittest.TestCase):
         detect_input = fake_stage.run.call_args.args[0].asr_blocks
         self.assertEqual(fake_stage.run.call_count, 1)
         self.assertEqual([block.text for block in detect_input], ["これは日本語です。"])
-        self.assertEqual([block.text for block in cleaner_inputs], ["検出した日本語。"])
         self.assertEqual([block.text for block in translator_inputs], ["検出した日本語。"])
         self.assertEqual(
             [(block.start_ms, block.end_ms, block.text) for block in captured],

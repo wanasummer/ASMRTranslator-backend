@@ -226,8 +226,6 @@ Examples:
     parser.add_argument("--follow-translation-overhang", type=int, default=3000,
                         help="跟随翻译：允许翻译超出原声窗口的保底空白时长 ms（0-3000，"
                              "默认 3000；超出将截断）")
-    parser.add_argument("--no-skip-short-translations", action="store_true",
-                        help="为不超过 3 个汉字的短译文也生成配音（默认跳过并保留原声）")
     parser.add_argument("--no-tts-check", action="store_true",
                         help="Disable the post-TTS artifact check (male-voice/"
                              "mechanical detection + regenerate-once)")
@@ -256,17 +254,9 @@ Examples:
                         help="Max concurrent ASR chunk/transcribe workers. Keep "
                              "low — Fish Audio ASR rate-limits concurrent requests "
                              "with HTTP 429 (default: 3)")
-    parser.add_argument("--japanese-cleaner", type=str, default="mecab-regex",
-                        help="Japanese ASR cleanup implementation registered in "
-                             "modules.cleaning (default: mecab-regex)")
-    parser.add_argument("--no-japanese-clean", action="store_true",
-                        help="Disable Japanese ASR cleanup before translation")
-    parser.add_argument("--no-non-japanese-filter", action="store_true",
-                        help="Keep Japanese ASR blocks that contain no Japanese text "
-                             "(default: drop them before cleanup)")
     parser.add_argument("--detect-stage", "--vad-sentence-realignment-beta",
                         dest="detect_stage", action="store_true",
-                        help="Enable Japanese sentence detection after ASR and before cleanup")
+                        help="Enable Japanese sentence detection after ASR")
     parser.add_argument("--no-asr-boost", action="store_true",
                         help="Disable ASR Boost word-timestamp interval pre-stage before sentence alignment")
     parser.add_argument("--sentence-aligner", type=str, default="joint-vad",
@@ -395,11 +385,11 @@ def main():
     # Build/runtime health check: initialize the packaged MeCab extension,
     # open the bundled UniDic files, and perform one real tokenization.
     if args.check_japanese_runtime:
-        from modules.cleaning import MecabTokenizer
+        from modules.detect.sentence_detectors import MecabJapaneseTokenizer
 
         diagnostic = {"available": False, "tokenizer": "mecab-unidic-lite"}
         try:
-            tokens = MecabTokenizer().tokenize("今日は")
+            tokens = MecabJapaneseTokenizer().tokenize("今日は")
             if not tokens:
                 raise RuntimeError("MeCab 未返回任何分词结果")
             diagnostic["available"] = True
@@ -674,15 +664,11 @@ def main():
         phantom_virtual_fade=args.phantom_virtual_fade,
         follow_translation_overhang_ms=max(0, min(3000, args.follow_translation_overhang)),
         tts_check_artifact=not args.no_tts_check,
-        skip_short_translations=not args.no_skip_short_translations,
         follow_original_rate=max(1.0, min(1.25, args.follow_original_rate)),
         llm_kwargs=llm_kwargs,
         asr_kwargs=asr_kwargs,
         asr_backend=args.asr_backend,
         asr_max_concurrent=args.asr_max_concurrent,
-        japanese_cleaner=args.japanese_cleaner,
-        japanese_clean_enabled=not args.no_japanese_clean,
-        non_japanese_filter_enabled=not args.no_non_japanese_filter,
         vad_enabled=not args.no_vad,
         detect_enabled=args.detect_stage,
         asr_boost_enabled=not args.no_asr_boost,

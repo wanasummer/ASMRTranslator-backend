@@ -10,7 +10,7 @@ class PipelineArtifactCleanupTest(unittest.TestCase):
     def test_whole_asr_cache_requires_matching_input_and_intact_artifact(self):
         with tempfile.TemporaryDirectory() as directory:
             initialize_project(directory)
-            path = Path(directory) / 'asr_subtitles/cleaned.vtt'
+            path = Path(directory) / 'asr_subtitles/raw.vtt'
             save_text(path, 'WEBVTT\n\n1\n00:00:00.000 --> 00:00:01.000\nテスト\n')
             cache = SqliteResultCache(directory, 'asr_stage_results')
             cache.save('matching', {'sha256':document_digest(path)})
@@ -25,13 +25,13 @@ class PipelineArtifactCleanupTest(unittest.TestCase):
             with DatabaseLog(Path(directory) / 'pipeline.log') as log:
                 log.write('previous attempt\n')
                 reference = log.name
-            save_text(Path(directory) / 'asr_subtitles/cleaned.vtt', 'cache')
+            save_text(Path(directory) / 'asr_subtitles/raw.vtt', 'cache')
             save_text(Path(directory) / 'llm_subtitles/final.vtt', 'old final')
             audio = Path(directory) / 'output.mp3'
             audio.write_bytes(b'audio')
             self.assertEqual(_clean_previous_run(directory), 1)
             self.assertEqual(read_log(reference), 'previous attempt\n')
-            self.assertTrue(contains(Path(directory) / 'asr_subtitles/cleaned.vtt'))
+            self.assertTrue(contains(Path(directory) / 'asr_subtitles/raw.vtt'))
             self.assertFalse(contains(Path(directory) / 'llm_subtitles/final.vtt'))
             self.assertFalse(audio.exists())
 
@@ -50,7 +50,7 @@ class PipelineArtifactCleanupTest(unittest.TestCase):
             self.assertFalse(contains(tts / 'tts_tempo_0003.json'))
 
     def test_language_specific_stage_boundaries_are_loaded_without_subtitle_files(self):
-        for language, name, text in [('ja','cleaned.vtt','テスト'),('zh','raw.vtt','测试')]:
+        for language, name, text in [('ja','raw.vtt','テスト'),('zh','raw.vtt','测试')]:
             with self.subTest(language=language), tempfile.TemporaryDirectory() as directory:
                 initialize_project(directory)
                 path = Path(directory) / 'asr_subtitles' / name

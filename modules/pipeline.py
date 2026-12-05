@@ -150,10 +150,10 @@ def _load_cached_asr(output_dir: str, asr_kwargs: dict, expected_key: str | None
         record = SqliteResultCache(output_dir, "asr_stage_results").load(expected_key)
         if not record:
             return None
-    filename = "raw.vtt" if language == "zh" else "cleaned.vtt"
+    filename = "raw.vtt"
     if record:
         filename = record.get("artifact_filename", filename)
-    if filename not in {"raw.vtt", "cleaned.vtt", "detected.vtt"}:
+    if filename not in {"raw.vtt", "detected.vtt"}:
         return None
     path = os.path.join(output_dir, "asr_subtitles", filename)
     if not contains(path) or (record and record.get("sha256") != document_digest(path)):
@@ -200,35 +200,6 @@ def _load_cached_asr(output_dir: str, asr_kwargs: dict, expected_key: str | None
                     meta.get("source_end_ms"),
                 )
     return blocks, language, path
-
-
-def _create_japanese_cleaner_with_fallback(name: str, *, enabled: bool = True):
-    """Create the configured Japanese cleaning capability; configured implementations are required."""
-    from . import cleaning
-    from .cleaning import (
-        JapaneseCleanCapability,
-        JapaneseCleanConfig,
-        JapaneseCleanerUnavailableError,
-    )
-
-    try:
-        return JapaneseCleanCapability(
-            JapaneseCleanConfig(enabled=enabled, cleaner=name),
-            cleaner_factory=cleaning.create_japanese_cleaner,
-        )
-    except JapaneseCleanerUnavailableError as error:
-        from .error import ConfigurationError, descriptor
-        raise ConfigurationError(
-            descriptor("VAD_RUNTIME_UNAVAILABLE"),
-            detail=f"Japanese cleaner {name} unavailable: {error}", cause=error,
-            context={"backend": name},
-        ) from error
-
-
-def _non_japanese_filter_policy() -> str:
-    from .cleaning.capabilities.capNonJapaneseFilter import POLICY_VERSION
-
-    return POLICY_VERSION
 
 
 def _format_vtt_timestamp(ms: int) -> str:
@@ -327,24 +298,6 @@ def write_vad_output(output_dir: str, raw_regions, final_slices, cfg: dict) -> s
     return dir_path
 
 
-def count_cjk_chars(text: str) -> int:
-    """Count Chinese characters in ``text`` (delegates to capInterjectionSkip)."""
-    from .cleaning.capabilities.capInterjectionSkip import (
-        count_cjk_chars as _count_cjk_chars,
-    )
-
-    return _count_cjk_chars(text)
-
-
-def mark_interjection_skips(blocks, max_chars: int = 3, *, enabled: bool = True) -> int:
-    """Flag blocks whose translated text is too short to dub (delegates to capInterjectionSkip)."""
-    from .cleaning import InterjectionSkipCapability, InterjectionSkipConfig
-
-    return InterjectionSkipCapability(
-        InterjectionSkipConfig(enabled=enabled, max_chars=max_chars)
-    ).mark_in_place(blocks)
-
-
 # Keys of the run_pipeline vad_* parameters forwarded to optimize_asmr_segments.
 _VAD_OPTIMIZE_KEYS = (
     "min_sec", "target_min_sec", "target_max_sec", "max_sec",
@@ -423,9 +376,6 @@ def run_pipeline(
     asr_kwargs: Optional[dict] = None,
     asr_backend: str = "fish-asr",
     asr_max_concurrent: int = 3,
-    japanese_cleaner: str = "mecab-regex",
-    japanese_clean_enabled: bool = True,
-    non_japanese_filter_enabled: bool = True,
     vad_enabled: bool = True,
     vad_max_end_silence_time: int = 1500,
     vad_max_single_segment_time: int = 25000,
@@ -445,7 +395,6 @@ def run_pipeline(
     sentence_detector: str = "mecab-japanese",
     detect_enabled: Optional[bool] = None,
     asr_boost_enabled: bool = True,
-    skip_short_translations: bool = True,
     moss_recalibrate: bool = False,
     uvr_enabled: bool = False,
     uvr_endpoint: str = "http://127.0.0.1:8008",
@@ -541,7 +490,6 @@ def run_pipeline(
         ps("Preparing subtitles (VTT / ASR)...")
         asr_output_language = None
         asr_preserve_timeline = False
-        asr_needs_japanese_cleanup = True
 
         from .task_cache import SqliteResultCache, cache_key, file_digest, public_settings
         vad_cfg = resolve_vad_config({
@@ -566,11 +514,10 @@ def run_pipeline(
         asr_cache_key = None
         if not vtt_path and os.path.isfile(audio_path):
             asr_cache_key = cache_key({
-                "stage_contract_version": 8,
+                "stage_contract_version": 9,
                 "analysis_audio": analysis_audio.identity,
                 "audio": file_digest(audio_path), "backend": asr_backend,
-                "settings": public_settings(asr_kwargs), "cleaner": japanese_cleaner if japanese_clean_enabled else "disabled",
-                "non_japanese_filter": _non_japanese_filter_policy() if non_japanese_filter_enabled else "disabled",
+                "settings": public_settings(asr_kwargs),
                 "detect": detect_cache_signature(detect_config) if detect_enabled else None,
                 "vad": vad_cfg,
             })
@@ -638,7 +585,6 @@ def run_pipeline(
                         write_document_artifacts(result, output_dir)
                         blocks = result.blocks
                         asr_preserve_timeline = getattr(result, "preserve_source_timeline", False) is True
-                        asr_needs_japanese_cleanup = getattr(result, "japanese_cleanup_required", True)
                         asr_output_language = result.language
                         print(f"       [asr] 服务来源 {result.source}，时间轴 {result.timeline_source}")
                 else:
@@ -664,51 +610,18 @@ def run_pipeline(
                 detect_summary = detected.summary
                 _write_asr_subtitles(output_dir, blocks, "detected.vtt")
 
-            if asr_output_language == "ja" and not asr_needs_japanese_cleanup:
-                print("       [asr] 使用服务返回的日语字幕和时间轴，直接进入 LLM 阶段")
-            elif asr_output_language == "ja":
-                # Blocks with no Japanese text are dropped first; Japanese
-                # cleanup then keeps blocks it empties on the timeline with
-                # skip_tts=True.
-                from .cleaning import (
-                    NonJapaneseFilterCapability,
-                    NonJapaneseFilterConfig,
-                    write_cleaning_artifacts,
-                    write_non_japanese_filter_report,
-                )
-                filter_result = NonJapaneseFilterCapability(
-                    NonJapaneseFilterConfig(enabled=non_japanese_filter_enabled)
-                ).filter(blocks)
-                blocks = list(filter_result.blocks)
-                if filter_result.enabled:
-                    report = write_non_japanese_filter_report(filter_result, output_dir)
-                    print(
-                        f"       [non-japanese-filter] 原始 {len(filter_result.records)} 段，"
-                        f"移除无日语片段 {filter_result.removed_count} 段: {report}"
-                    )
-                cleaner = _create_japanese_cleaner_with_fallback(japanese_cleaner) if japanese_clean_enabled else _create_japanese_cleaner_with_fallback(japanese_cleaner, enabled=False)
-                cleaning_result = cleaner.clean(blocks)
-                blocks = cleaning_result.blocks
-                artifacts = write_cleaning_artifacts(cleaning_result, output_dir)
-                print(
-                    f"       [japanese-clean] {cleaner.name}: 原始 {len(cleaning_result.records)} 段，"
-                    f"保留 {cleaning_result.kept_count} 段，"
-                    f"清洗后为空 {cleaning_result.skipped_count} 段（保留原声）"
-                )
-                print(f"       [japanese-clean] 清洗字幕: {artifacts['vtt']}")
-                print(f"       [japanese-clean] 清洗报告: {artifacts['report']}")
+            if asr_output_language == "ja":
+                pass
             elif asr_output_language == "zh":
                 if detect_enabled:
                     print("       [detect] ASR 已直出中文，没有日语原文，跳过日语句界检测")
-                print("       [asr] 海南鸡已直出中文，跳过日语清洗、总结和翻译")
+                print("       [asr] 海南鸡已直出中文，跳过总结和翻译")
             else:
                 raise ValueError(f"ASR 返回了不支持的语言：{asr_output_language}")
 
             if asr_cache_key:
                 asr_preserve_timeline = asr_preserve_timeline or detect_stage is not None
-                filename = "raw.vtt" if asr_output_language == "zh" or not asr_needs_japanese_cleanup else "cleaned.vtt"
-                if detect_stage is not None and not asr_needs_japanese_cleanup:
-                    filename = "detected.vtt"
+                filename = "detected.vtt" if (asr_output_language == "ja" and detect_stage is not None) else "raw.vtt"
                 cached_path = os.path.join(output_dir, "asr_subtitles", filename)
                 if contains(cached_path):
                     SqliteResultCache(output_dir, "asr_stage_results").save(
@@ -778,13 +691,6 @@ def run_pipeline(
                 "blocks": blocks, "segments": [], "detect_summary": detect_summary,
                 "vad_realignment_summary": detect_summary,
             }
-
-        # Interjection blocks: a translation with ≤3 Chinese characters (after
-        # removing punctuation) is mostly a 语气词/短叹 — skip its translation TTS
-        # and keep the original audio for that span.
-        skipped = mark_interjection_skips(blocks, enabled=skip_short_translations)
-        if skipped:
-            print(f"       [skip-tts] {skipped} 个语气词/短句片段将跳过翻译 TTS（保留原声）")
 
         _required_stage("OUTPUT_WRITE_DENIED", save_json,
             os.path.join(output_dir, "debug", "_parsed_vtt.json"),
