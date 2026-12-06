@@ -104,38 +104,60 @@ class PackagedWorkflowTests(PackagedSidecarTestCase):
         self.assertTrue(contains(out_dir / "llm_subtitles/final.vtt"))
         self.assertIn("WEBVTT", read_text(out_dir / "llm_subtitles/final.vtt"))
 
-        # 2. Studio Arrangement Editor (--arrangement-editor load -> edit -> save -> --arrangement-run)
-        load_res = self.run_sidecar(
-            ["--arrangement-editor"],
-            stdin={"workDir": str(out_dir), "action": "load"},
-            inject_env=True,
-        )
-        loaded = json.loads(load_res.stdout.strip())
-        self.assertTrue(loaded.get("success"))
-        state = loaded["state"]
-        state["segments"][0]["interval"] = {"start": 200, "end": 700}
-
-        save_res = self.run_sidecar(
-            ["--arrangement-editor"],
-            stdin={"workDir": str(out_dir), "action": "save", "state": state},
-            inject_env=True,
-        )
-        saved = json.loads(save_res.stdout.strip())
-        self.assertTrue(saved.get("success"))
-
-        run_res = self.run_sidecar(
-            ["--arrangement-run"],
+        # 2. Stateless Atomic Sidecar Protocols (--synthesize-segment & --subtitle-llm)
+        seg_res = self.run_sidecar(
+            ["--synthesize-segment"],
             stdin={
-                "workDir": str(out_dir),
-                "audioPath": str(fixture.source_mp3),
-                "state": saved["state"],
-                "config": {"ttsBackend": "common-tts"},
+                "text": "单独重生成的测试台词",
+                "speaker": "遥",
+                "ttsBackend": "common-tts",
+                "rate": "+0%",
+                "pitch": "+0Hz",
                 "ttsKwargs": self.common_tts_kwargs(),
+                "outputDir": str(out_dir / "arrangement" / "audio"),
+                "referenceContext": {"workDir": str(out_dir), "index": 0},
             },
-            inject_env=False,
+            inject_env=True,
         )
-        arrange_result = self.extract_pipeline_result(run_res.stdout)
-        self.assertTrue(arrange_result.get("success"))
+        seg_payload = json.loads(seg_res.stdout.strip())
+        self.assertTrue(seg_payload.get("success"), seg_payload)
+        synthesized_path = out_dir / "arrangement" / "audio"
+        self.assertTrue(seg_payload.get("path", "").startswith(str(synthesized_path)))
+
+        opt_res = self.run_sidecar(
+            ["--subtitle-llm"],
+            stdin={
+                "action": "optimize-item",
+                "mode": "translate",
+                "config": self.llm_kwargs(),
+                "item": {"index": 0, "text": "旧文本", "japanese": "先輩、帰りましょう"},
+            },
+            inject_env=True,
+        )
+        opt_payload = json.loads(opt_res.stdout.strip())
+        self.assertTrue(opt_payload.get("success"), opt_payload)
+        self.assertTrue(opt_payload["item"]["text"].strip())
+
+        sum_res = self.run_sidecar(
+            ["--subtitle-llm"],
+            stdin={
+                "action": "summarize",
+                "config": self.llm_kwargs(),
+                "items": [
+                    {
+                        "index": 0,
+                        "text": "前辈，我们一起回家吧",
+                        "sourceText": "先輩、帰りましょう",
+                        "startMs": 0,
+                        "endMs": 2000,
+                    }
+                ],
+            },
+            inject_env=True,
+        )
+        sum_payload = json.loads(sum_res.stdout.strip())
+        self.assertTrue(sum_payload.get("success"), sum_payload)
+        self.assertIn("剧情摘要", sum_payload.get("summary", ""))
 
         # 3. High-Quality Export (--export-high-quality)
         hq_mp3 = self.temp_root / "hq_export_01導入.mp3"

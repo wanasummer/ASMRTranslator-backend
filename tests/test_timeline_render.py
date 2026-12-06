@@ -9,10 +9,22 @@ from unittest.mock import Mock, patch
 
 from pydub import AudioSegment
 
-from modules.arrangement import ArrangementAudioResult, cached_tts
 from modules.mode_builders import create_segment_builder
 from modules.storage import initialize_project, read_text, save_text
-from modules.timeline_render import TimelineRenderConfig, publish_voice_assets, render_initial_timeline
+from modules.timeline_render import (
+    ArrangedClip,
+    ArrangementAudioResult,
+    ArrangementPlan,
+    DualArrangementAdapter,
+    PydubArrangementAdapter,
+    TimelineRenderConfig,
+    TimelineRenderError,
+    cached_tts,
+    fit_default_placement,
+    perceived_db,
+    publish_voice_assets,
+    render_initial_timeline,
+)
 from modules.vtt_parser import VTTBlock
 
 
@@ -155,6 +167,23 @@ class TimelineRenderTests(unittest.TestCase):
             builder.build.assert_not_called()
             self.assertEqual(result["high_quality_recipe"], "recipe.json")
             self.assertIn("00:00:05.000 --> 00:00:06.000", read_text(result["final_vtt"]))
+
+    def test_fit_placement_and_pydub_adapter_bounds(self):
+        self.assertEqual(fit_default_placement(0, 4000, None, 1.0, 1.25), (4000, 4000))
+        self.assertEqual(fit_default_placement(0, 4000, 3200, 1.0, 1.25), (3200, 4000))
+        self.assertEqual(fit_default_placement(0, 10000, 5000, 1.0, 1.2, 3125), (3125, 3750))
+        self.assertIsNone(perceived_db(AudioSegment.silent(duration=100, frame_rate=24000)))
+
+        source = self.work / "source.wav"
+        AudioSegment.silent(duration=2000, frame_rate=24000).export(source, format="wav")
+        voice = self.work / "chunk_0/02_tts/phantom_dsp_0000.wav"
+        too_early = ArrangedClip(0, -6000, -5100, "早", voice, 1.0, 0, 500)
+        with self.assertRaisesRegex(TimelineRenderError, "5 秒"):
+            PydubArrangementAdapter().render(ArrangementPlan(source, (too_early,), False))
+        overlap_a = ArrangedClip(0, 0, 1000, "甲", voice, 1.0, 0, 1000)
+        overlap_b = ArrangedClip(1, 500, 1500, "乙", voice, 1.0, 1000, 2000)
+        with self.assertRaisesRegex(TimelineRenderError, "重叠"):
+            PydubArrangementAdapter().render(ArrangementPlan(source, (overlap_a, overlap_b), False))
 
 
 if __name__ == "__main__":

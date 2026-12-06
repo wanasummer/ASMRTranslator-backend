@@ -97,8 +97,10 @@ Examples:
         """,
     )
     parser.add_argument("audio", nargs="?", help="Path to original ASMR audio file")
-    parser.add_argument("--arrangement-editor", action="store_true", help="Project arrangement editor stdin protocol")
-    parser.add_argument("--arrangement-run", action="store_true", help="Run saved arrangement snapshot from stdin")
+    parser.add_argument("--synthesize-segment", action="store_true",
+                        help="Stateless single-segment TTS synthesis stdin protocol")
+    parser.add_argument("--subtitle-llm", action="store_true",
+                        help="Stateless subtitle LLM optimization/summarize/restructure stdin protocol")
     parser.add_argument("vtt", nargs="?", help="Path to Chinese subtitle VTT file")
     parser.add_argument("--output", "-o", default=None,
                         help="Output directory (default: ./output/<filename>)")
@@ -307,24 +309,22 @@ def main():
     parser = build_parser()
     args = parser.parse_args()
 
-    if args.arrangement_editor or args.arrangement_run:
+    if args.synthesize_segment or args.subtitle_llm:
         from contextlib import redirect_stdout
-        from modules.arrangement import run_editor_request
-        from modules.pipeline import run_arrangement_pipeline
         try:
             payload = json.load(sys.stdin)
-            if args.arrangement_run:
-                _emit_result(run_arrangement_pipeline(payload))
-            else:
-                with redirect_stdout(sys.stderr):
-                    result = run_editor_request(payload)
-                print(json.dumps({"success": True, **result}, ensure_ascii=False), flush=True)
+            with redirect_stdout(sys.stderr):
+                if args.synthesize_segment:
+                    from modules.tts.atomic import synthesize_segment_payload
+                    result = synthesize_segment_payload(payload)
+                else:
+                    from modules.subtitle_processing.atomic import run_subtitle_llm_payload
+                    result = run_subtitle_llm_payload(payload)
+            print(json.dumps(result, ensure_ascii=False, separators=(",", ":")), flush=True)
         except Exception as error:
-            if args.arrangement_run:
-                _emit_error(unexpected_error(error))
-                sys.exit(1)
             print(json.dumps({"success": False, "message": str(error),
-                              "error": unexpected_error(error).to_payload()}, ensure_ascii=False), flush=True)
+                              "error": unexpected_error(error).to_payload()},
+                             ensure_ascii=False, separators=(",", ":")), flush=True)
         return
 
     if args.export_high_quality:

@@ -225,8 +225,8 @@ def _append_pcm(output, data: np.ndarray, crossfade: int, overlap: int, channels
 
 
 def _render_arrangement_input(recipe: dict, work: Path, folder: Path) -> list[str]:
-    """Render a contract-2 timeline with the same adapter the studio export uses."""
-    from .arrangement import ArrangedClip, ArrangementPlan, create_arrangement_audio_adapter
+    """Render a contract-2 timeline with the same adapter the initial timeline export uses."""
+    from .timeline_render import ArrangedClip, ArrangementPlan, create_timeline_audio_adapter
     listen_mode = recipe.get("listenMode", "overlay")
     gap_ms = int(recipe.get("gapMs", 200))
     clips = []
@@ -244,9 +244,9 @@ def _render_arrangement_input(recipe: dict, work: Path, folder: Path) -> list[st
     plan = ArrangementPlan(Path(recipe["source"]["path"]), tuple(clips),
                            bool(recipe.get("globalLoudness")), listen_mode=listen_mode, gap_ms=gap_ms)
     rendered = folder / "arranged.wav"
-    adapter = (create_arrangement_audio_adapter()
+    adapter = (create_timeline_audio_adapter()
                if listen_mode == "overlay"
-               else create_arrangement_audio_adapter(listen_mode))
+               else create_timeline_audio_adapter(listen_mode))
     adapter.render(plan).audio.export(rendered, format="wav")
     return ["-i", str(rendered)]
 

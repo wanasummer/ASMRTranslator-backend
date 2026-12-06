@@ -3,6 +3,7 @@
 import asyncio
 import os
 import re
+import shutil
 import sys
 import time
 from datetime import datetime
@@ -25,43 +26,6 @@ from .mode_builders import create_segment_builder
 from .audio_handlers import build_tts_handler_chain
 from .pool_manager import PoolConfig
 from .error import PipelineError
-
-
-def run_arrangement_pipeline(payload: dict) -> dict:
-    """Rebuild the edited studio timeline from an immutable task snapshot."""
-    from contextlib import redirect_stdout
-    from uuid import uuid4
-    from .arrangement import (ArrangementError, adopt_rendered_takes, cleanup_arrangement_runs,
-                              create_arrangement_audio_adapter, prepare_arrangement_plan,
-                              publish_subtitle_base, write_arrangement_result)
-    work = Path(payload["workDir"])
-    output = work / "arrangement/runs" / uuid4().hex
-    log_path = address(output / "arrangement.log").reference
-    with DatabaseLog(str(log_path)) as log:
-        with redirect_stdout(PipelineTee(sys.stdout, log)):
-            print("[arrangement] 开始编排任务，使用已保存配置快照")
-            _required_stage("OUTPUT_WRITE_DENIED", save_json, str(output / "input.json"), payload["state"])
-            print_progress("prepare", "读取编排配置与缓存", 0, 1)
-            plan = _required_stage("AUDIO_DSP_FAILED", prepare_arrangement_plan,
-                                   work, Path(payload["audioPath"]), payload["state"],
-                                   payload["config"], payload["ttsKwargs"], payload.get("ttsOverrides"))
-            print_progress("building", "处理编排片段", 0, 1)
-            result = _required_stage("AUDIO_DSP_FAILED", create_arrangement_audio_adapter(plan.listen_mode).render, plan)
-            print_progress("concat", "重新拼接并导出", 0, 1)
-            files = _required_stage("OUTPUT_WRITE_DENIED", write_arrangement_result, result, output, payload["state"])
-            print(f"[arrangement] 重新编排完成：{files['output_mp3']}")
-            try:
-                adopted = adopt_rendered_takes(work, plan.takes)
-                print(f"[arrangement] 新生成 TTS {len(plan.takes)} 段，回写编排草稿 {adopted} 段")
-            except ArrangementError as error:
-                # The export is complete; without adoption the studio keeps the previous audio for these fragments.
-                print(f"[arrangement] 新生成的 TTS 未回写编排草稿：{error}")
-            print_progress("concat", "编排完成", 1, 1)
-    from .run_results import record_arrangement_run
-    _required_stage("OUTPUT_WRITE_DENIED", record_arrangement_run, work, output, payload["state"], files)
-    _required_stage("OUTPUT_WRITE_DENIED", publish_subtitle_base, work, payload["state"])
-    cleanup_arrangement_runs(work, keep=output)
-    return {**files, "log_path": str(log_path)}
 
 
 def _required_stage(code: str, operation, *args, **kwargs):
@@ -678,8 +642,7 @@ def run_pipeline(
             run_result = _required_stage(
                 "OUTPUT_WRITE_DENIED", record_run, output_dir, "succeeded", audio_path,
                 output_mode="subtitles-only")
-            from .arrangement import cleanup_arrangement_runs
-            cleanup_arrangement_runs(Path(output_dir))
+            shutil.rmtree(Path(output_dir) / "arrangement/runs", ignore_errors=True)
             print_progress("subtitle.export", "正在生成最终字幕", 1, 1)
             elapsed = time.time() - start_time
             print(f"       [subtitle.export] {len(cues)} cues → {final_vtt}")
@@ -918,8 +881,7 @@ def run_pipeline(
         from .run_results import record_run
         result["run_result"] = _required_stage(
             "OUTPUT_WRITE_DENIED", record_run, output_dir, "succeeded", audio_path)
-        from .arrangement import cleanup_arrangement_runs
-        cleanup_arrangement_runs(Path(output_dir))
+        shutil.rmtree(Path(output_dir) / "arrangement/runs", ignore_errors=True)
         return result
 
     except Exception as raw_error:

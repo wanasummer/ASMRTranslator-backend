@@ -7,16 +7,6 @@ from .app_version import APP_VERSION
 from .storage import address, contains, encode_json, StorageError
 
 
-def record_arrangement_run(work: Path, output: Path, snapshot: dict, files: dict) -> None:
-    """Publish only the successfully persisted audio and subtitle snapshot."""
-    target = address(work / 'run')
-    record = {'snapshot': snapshot, 'directory': output.relative_to(work).as_posix(), 'files': files}
-    with target.store.connect() as connection:
-        connection.execute('INSERT INTO runs(id,scope,kind,status,payload,updated_at) VALUES(?,?,?,?,?,?)',
-                           (output.name, target.scope, 'arrangement', 'succeeded',
-                            encode_json(record).decode('utf-8'), time.time_ns() // 1_000_000))
-
-
 def record_run(output_dir: str, status: str, audio_path: str = '', asset_id: str = '', *,
                output_mode: str = 'audio') -> str:
     if output_mode not in {'audio', 'subtitles-only'}:
