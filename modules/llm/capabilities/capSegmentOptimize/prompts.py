@@ -7,7 +7,6 @@ from typing import Literal, Sequence
 
 from ...contracts import TextRow
 from ...formatting import _format_rows
-from ...tts_style import build_tts_tag_rules
 
 MAX_CONTEXT_CHARS = 60_000
 
@@ -41,8 +40,6 @@ def build_segment_system(
     *,
     source: Literal["asr", "subtitles"],
     user_prompt: str,
-    tts_backend: str = "",
-    tts_model: str = "",
     allow_split: bool = True,
 ) -> str:
     """Build one byte-identical prefix-cacheable system prompt shared by every segment."""
@@ -67,7 +64,6 @@ def build_segment_system(
         else "当前时间轴已锁定片段边界，必须将该片段整理为 1 条完整中文句子（`sentences` 数组中只放 1 个字符串，不要拆成多条）。"
     )
 
-    tag_rules = build_tts_tag_rules(tts_backend, tts_model)
     summary_text = summary.strip() or "（暂无整体情节摘要，请直接结合完整字幕上下文判断）"
     prompt_text = user_prompt.strip() or DEFAULT_USER_PROMPT_FALLBACK
     context_text = full_context.strip() or "（无额外上下文）"
@@ -85,8 +81,6 @@ def build_segment_system(
 1. 去除时间戳、说话人前缀、HTML/Markdown 标记、装饰符号（如 ♡、★）、Emoji 与不可见控制符。
 2. 使用自然口语化的中文标点（逗号、句号、问号、叹号、必要省略号），不要堆叠波浪号、星号或括号。
 3. {split_rule}
-
-{tag_rules}
 
 【输出格式（严格 JSON，固定规则）】
 只输出一个合法 JSON 对象，不要 Markdown 代码块，不要任何解释文字：

@@ -9,7 +9,6 @@ from modules.llm import LLMConfig, LLMRuntime, is_configured
 from modules.llm import runtime as llm_runtime
 from modules.llm.factory import create_capabilities
 from modules.llm.providers import parsing as provider_parsing
-from modules.llm import tts_style
 from modules import text_normalization as normalization
 from modules.subtitle_processing import timeline
 from modules.text_normalization import strip_emotion_tags
@@ -235,7 +234,7 @@ class EnhanceAsrTest(unittest.TestCase):
             _openai_resp('{"action":"keep","sentences":["再见！"]}'),
         ])
         with mock.patch.object(llm_runtime, 'httpx', fake):
-            out, stats = process_asr(blocks, _cfg(tts_backend='fish-audio', max_concurrent=1))
+            out, stats = process_asr(blocks, _cfg(max_concurrent=1))
         self.assertTrue(stats['enabled'])
         self.assertTrue(stats['summary_ok'])
         self.assertEqual(stats['translated'], 3)
@@ -258,7 +257,8 @@ class EnhanceAsrTest(unittest.TestCase):
         self.assertEqual([b.text for b in out], ['你好。', '世界。', '再见。'])
         self.assertEqual(stats['translated'], 3)
         self.assertEqual(len(fake.calls), 3)
-        self.assertIn('严禁添加任何英文情绪标签', fake.calls[1]['json']['messages'][0]['content'])
+        self.assertNotIn('情绪标签', fake.calls[1]['json']['messages'][0]['content'])
+        self.assertNotIn('[whispering]', fake.calls[1]['json']['messages'][0]['content'])
         self.assertEqual(json.loads(fake.calls[1]['json']['messages'][1]['content']), {'index': 0, 'text': '原转写一'})
 
     def test_detected_source_boundaries_survive_translation(self):

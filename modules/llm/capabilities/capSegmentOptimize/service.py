@@ -56,8 +56,6 @@ class SegmentOptimizeCapability(BatchedCapability):
             full_context,
             source=source,
             user_prompt=user_prompt,
-            tts_backend=self.cfg.tts_backend,
-            tts_model=self.cfg.tts_model,
             allow_split=allow_split,
         )
         system_hash = hashlib.sha256(system.encode("utf-8")).hexdigest()

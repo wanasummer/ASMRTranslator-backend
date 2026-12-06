@@ -30,8 +30,6 @@ class LLMConnectionConfig:
 @dataclass
 class LLMConfig(LLMConnectionConfig):
     batch_size: int = 80
-    tts_backend: str = ''
-    tts_model: str = ''
     optimize_enabled: bool = True
     translate_enabled: bool = True
     translation_prompt: str = ''

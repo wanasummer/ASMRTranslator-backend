@@ -96,18 +96,11 @@ class StripTagsTest(unittest.TestCase):
         self.assertEqual(prepare_text_for_synthesis(_Fish(), 'whispering 你好'), 'whispering 你好')
         self.assertEqual(prepare_text_for_synthesis(_Edge(), 'whispering 你好'), '你好')
 
-    def test_build_polish_system_by_backend(self):
-        fish = tts_style.build_polish_system('摘要', 'fish-audio', '')
-        self.assertIn('[whispering]', fish)
-        self.assertNotIn('(laughs)', fish)
-        mm28 = tts_style.build_polish_system('摘要', 'minimax-tts', 'speech-2.8-turbo')
-        self.assertIn('(laughs)（笑声）', mm28)
-        self.assertNotIn('[whispering]', mm28)
-        mm26 = tts_style.build_polish_system('摘要', 'minimax-tts', 'speech-2.6-hd')
-        self.assertIn('不支持任何情绪/语气标签', mm26)
-        edge = tts_style.build_polish_system('摘要', 'edge-tts', '')
-        self.assertIn('不支持任何情绪/语气标签', edge)
-        self.assertNotIn('(laughs)', edge)
+    def test_build_polish_system_is_engine_agnostic_without_tag_rules(self):
+        system = tts_style.build_polish_system('摘要')
+        self.assertIn('摘要', system)
+        for forbidden in ('[whispering]', '(laughs)', '情绪标签', '语气标签'):
+            self.assertNotIn(forbidden, system)
 
 class NormalizeTagsTest(unittest.TestCase):
 

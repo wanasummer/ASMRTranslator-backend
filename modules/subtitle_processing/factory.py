@@ -1,6 +1,5 @@
 """Factory for the subtitle business stage, independent of LLM providers."""
 
-from pathlib import Path
 from ..llm import LLMConfig, is_configured
 from ..llm.factory import create_capabilities
 from .stage import LLMSubtitleStage

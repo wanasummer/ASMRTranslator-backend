@@ -49,26 +49,28 @@ class SegmentOptimizePromptTests(unittest.TestCase):
             VTTBlock(index=1, start_ms=1000, end_ms=2000, text="んっ…"),
         ]
         ctx = format_full_context(blocks)
-        system_fish = build_segment_system(
-            "清晨问候", ctx, source="asr", user_prompt="自定义要求", tts_backend="fish-audio"
+        system_asr = build_segment_system(
+            "清晨问候", ctx, source="asr", user_prompt="自定义要求"
         )
-        self.assertIn("【单片段边界与内容归属（固定规则）】", system_fish)
-        self.assertIn("【整体情节分析】\n清晨问候", system_fish)
-        self.assertIn("0\t遥\tおはようございます\n1\tんっ…", system_fish)
-        self.assertIn("[whispering]", system_fish)
-        self.assertTrue(system_fish.endswith("【用户翻译与优化要求（请严格遵循以下规则判断每个片段应保留润色还是删除）】\n自定义要求"))
+        self.assertIn("【单片段边界与内容归属（固定规则）】", system_asr)
+        self.assertIn("【整体情节分析】\n清晨问候", system_asr)
+        self.assertIn("0\t遥\tおはようございます\n1\tんっ…", system_asr)
+        self.assertNotIn("[whispering]", system_asr)
+        self.assertNotIn("情绪标签", system_asr)
+        self.assertTrue(system_asr.endswith("【用户翻译与优化要求（请严格遵循以下规则判断每个片段应保留润色还是删除）】\n自定义要求"))
 
-        system_mm28 = build_segment_system(
-            "清晨问候", ctx, source="asr", user_prompt="", tts_backend="minimax-tts", tts_model="speech-2.8-hd"
+        system_default = build_segment_system(
+            "清晨问候", ctx, source="asr", user_prompt=""
         )
-        self.assertIn("(laughs)（笑声）", system_mm28)
-        self.assertIn(DEFAULT_USER_PROMPT_FALLBACK, system_mm28)
+        self.assertNotIn("(laughs)", system_default)
+        self.assertNotIn("情绪标签", system_default)
+        self.assertIn(DEFAULT_USER_PROMPT_FALLBACK, system_default)
 
-        system_edge = build_segment_system(
-            "清晨问候", ctx, source="subtitles", user_prompt="去短句", tts_backend="edge-tts", allow_split=False
+        system_locked = build_segment_system(
+            "清晨问候", ctx, source="subtitles", user_prompt="去短句", allow_split=False
         )
-        self.assertIn("不支持任何情绪或声音标签", system_edge)
-        self.assertIn("只放 1 个字符串", system_edge)
+        self.assertNotIn("情绪标签", system_locked)
+        self.assertIn("只放 1 个字符串", system_locked)
 
     def test_anthropic_official_endpoint_adds_ephemeral_cache_control_for_long_system(self):
         long_system = "固定上下文\n" * 400

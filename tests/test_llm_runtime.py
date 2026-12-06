@@ -9,7 +9,6 @@ from modules.llm import LLMConfig, LLMRuntime, is_configured
 from modules.llm import runtime as llm_runtime
 from modules.llm.factory import create_capabilities
 from modules.llm.providers import parsing as provider_parsing
-from modules.llm import tts_style
 from modules import text_normalization as normalization
 from modules.subtitle_processing import timeline
 from modules.text_normalization import strip_emotion_tags

@@ -21,7 +21,7 @@ from .network import async_client
 from .asr.consumer import check_asr_connection
 from .error import ASRError, LLMError, TTSError
 from .llm import LLMRuntime, LLMConfig, is_configured
-from .tts.consumer import check_tts_connection, resolve_tts_model_from_config
+from .tts.consumer import check_tts_connection
 
 
 class PreflightError(RuntimeError):
@@ -129,14 +129,11 @@ def _raise_for_status(response: httpx.Response, label: str) -> None:
 
 
 async def _check_llm(config: Mapping[str, Any]) -> None:
-    tts_backend = _text(config, "tts_backend")
     llm_config = LLMConfig(
         provider=_text(config, "llm_provider"),
         base_url=_text(config, "llm_base_url"),
         api_key=_text(config, "llm_api_key"),
         model=_text(config, "llm_model"),
-        tts_backend=tts_backend,
-        tts_model=resolve_tts_model_from_config(tts_backend, config),
     )
     if not is_configured(llm_config):
         raise PreflightError("大模型配置不完整，请填写 Provider、模型和 API Key")

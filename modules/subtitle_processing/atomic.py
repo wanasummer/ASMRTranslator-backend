@@ -8,7 +8,6 @@ from typing import Any, Mapping, Protocol, Sequence
 from ..error import unexpected_error
 from ..llm import LLMConfig, is_configured
 from ..llm.contracts import RestructurePlan, TimedSourceRow
-from ..tts.consumer import resolve_tts_model_from_config
 from ..vtt_parser import VTTBlock
 from .editor import create_subtitle_editor
 
@@ -42,9 +41,6 @@ _CONFIG_ALIASES = (
     ("api_key", "llm_api_key"),
     ("llmModel", "llm_model"),
     ("model", "llm_model"),
-    ("ttsBackend", "tts_backend"),
-    ("minimaxModel", "minimax_model"),
-    ("fishModel", "fish_model"),
 )
 
 
@@ -58,15 +54,11 @@ def _normalize_config(config: Mapping[str, Any]) -> dict[str, Any]:
 
 def create_atomic_subtitle_editor(config: Mapping[str, Any]) -> SubtitleOptimizer:
     resolved = _normalize_config(config)
-    tts_backend = str(resolved.get("tts_backend", "") or "")
-    tts_model = resolve_tts_model_from_config(tts_backend, resolved)
     cfg = LLMConfig(
         provider=str(resolved.get("llm_provider", "") or ""),
         base_url=str(resolved.get("llm_base_url", "") or ""),
         api_key=str(resolved.get("llm_api_key", "") or ""),
         model=str(resolved.get("llm_model", "") or ""),
-        tts_backend=tts_backend,
-        tts_model=str(tts_model or ""),
     )
     if not is_configured(cfg):
         raise ValueError("文字大模型未配置完整（需要 provider、model 与 api_key）")

@@ -608,13 +608,8 @@ def run_pipeline(
         # the LLM first translates + splits each slice into Chinese sentences.
         enhance_stats = None
         if llm_kwargs:
-                # Inject the TTS backend/model so the phase-2 prompt knows which
-                # voice tags it may emit (fish [tags] / minimax-2.8 (tags) / none).
-            llm_ctx = dict(llm_kwargs)
-            llm_ctx.setdefault("tts_backend", tts_backend)
-            llm_ctx.setdefault("tts_model", (tts_backend_kwargs or {}).get("model", ""))
             from .subtitle_processing import create_subtitle_stage, SubtitleStageInput
-            subtitle_result = create_subtitle_stage(llm_ctx, output_dir).run(SubtitleStageInput(
+            subtitle_result = create_subtitle_stage(dict(llm_kwargs), output_dir).run(SubtitleStageInput(
                 tuple(blocks), source="subtitles" if vtt_path or asr_output_language == "zh" else "asr",
                 preserve_source_timeline=detect_stage is not None or asr_preserve_timeline,
             ))
