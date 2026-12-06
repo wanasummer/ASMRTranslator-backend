@@ -19,6 +19,15 @@ from .factory import (
     register_asr_backend,
     get_available_asr_backends,
 )
+from .provider import ASRProviderInfo, ASRProviderSpec
+from .consumer import (
+    check_asr_connection,
+    get_asr_provider,
+    list_asr_provider_specs,
+    list_available_asr_providers,
+    register_asr_provider,
+    supports_asr_boost,
+)
 from .fish_asr_adapter import FishAudioASRAdapter
 from .chickenrice_adapter import ChickenRiceASRAdapter, ChickenRiceSubtitleResult
 from .common_asr_adapter import CommonASRAdapter, CommonASRDocumentResult
@@ -40,6 +49,14 @@ __all__ = [
     "create_asr",
     "register_asr_backend",
     "get_available_asr_backends",
+    "ASRProviderInfo",
+    "ASRProviderSpec",
+    "check_asr_connection",
+    "get_asr_provider",
+    "list_asr_provider_specs",
+    "list_available_asr_providers",
+    "register_asr_provider",
+    "supports_asr_boost",
     "FishAudioASRAdapter",
     "ChickenRiceASRAdapter",
     "ChickenRiceSubtitleResult",

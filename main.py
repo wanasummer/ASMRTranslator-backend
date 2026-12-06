@@ -55,6 +55,7 @@ _load_dotenv()
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from modules.asr.factory import get_available_asr_backends
+from modules.tts.consumer import get_tts_cli_choices
 from modules.pipeline import run_pipeline
 from modules.error import ConfigurationError, PipelineError, descriptor, unexpected_error
 from modules.error_reporter import report_error_async
@@ -118,7 +119,7 @@ Examples:
                              "'follow_original' = TTS sped up to fit orig duration, "
                              "'follow_translation' = orig padded to fit TTS (default: none)")
     parser.add_argument("--tts-backend", type=str, default="edge-tts",
-                        choices=["subtitles-only", "edge-tts", "mimo-tts", "fish-audio", "minimax-tts", "common-tts"],
+                        choices=get_tts_cli_choices(),
                         help="TTS backend to use (default: edge-tts)")
     parser.add_argument("--tts-backend-kwargs", type=str, default=None,
                         help='Backend-specific kwargs as JSON, e.g. '
@@ -130,6 +131,10 @@ Examples:
                              "(default: +0Hz). Only Edge TTS supports pitch.")
     parser.add_argument("--list-tts-voices", action="store_true",
                         help="Print the available voices for --tts-backend as JSON and exit")
+    parser.add_argument("--list-asr-providers", action="store_true",
+                        help="Print available ASR providers recognized from .asmrts/plugins as JSON and exit")
+    parser.add_argument("--list-tts-providers", action="store_true",
+                        help="Print available TTS providers recognized from .asmrts/plugins as JSON and exit")
     parser.add_argument("--check-vad-runtime", action="store_true",
                         help=argparse.SUPPRESS)
     parser.add_argument("--check-japanese-runtime", action="store_true",
@@ -398,6 +403,26 @@ def main():
             diagnostic["error"] = str(error)
         print(json.dumps(diagnostic, ensure_ascii=False))
         sys.exit(0 if diagnostic["available"] else 1)
+
+    if args.list_asr_providers or args.list_tts_providers:
+        input_payload: dict = {}
+        if not sys.stdin.isatty():
+            raw_stdin = sys.stdin.read().strip()
+            if raw_stdin:
+                parsed = json.loads(raw_stdin)
+                if not isinstance(parsed, dict):
+                    parser.error("provider 发现请求必须是 JSON 对象")
+                input_payload = parsed
+        cfg_override = input_payload.get("config")
+        plugins_override = input_payload.get("plugins")
+        if args.list_asr_providers:
+            from modules.asr import list_available_asr_providers
+            providers = [p.to_dict() for p in list_available_asr_providers(cfg_override, plugins_override)]
+        else:
+            from modules.tts import list_available_tts_providers
+            providers = [p.to_dict() for p in list_available_tts_providers(cfg_override, plugins_override)]
+        print(json.dumps(providers, ensure_ascii=False, separators=(",", ":")), flush=True)
+        sys.exit(0)
 
     # Voice catalog mode: print JSON and exit (used by the Electron voice picker).
     # Handled before input validation so it works without positional args.

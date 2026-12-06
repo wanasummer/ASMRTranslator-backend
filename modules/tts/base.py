@@ -2,6 +2,7 @@
 
 from abc import ABC, abstractmethod
 from typing import Optional
+from ..text_normalization import strip_emotion_tags
 from .models import VoiceInfo, TTSSegmentContext
 
 
@@ -40,6 +41,10 @@ class TTSAdapter(ABC):
     def cache_inputs(self) -> dict:
         """Extra content-bearing inputs affecting synthesis for this segment."""
         return {}
+
+    def prepare_text(self, text: str) -> str:
+        """Normalize text before synthesis (strips unsupported emotion tags by default)."""
+        return strip_emotion_tags(text)
 
     @abstractmethod
     async def synthesize(

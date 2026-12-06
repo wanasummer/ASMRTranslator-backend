@@ -21,6 +21,17 @@ from .models import ASRResult
 from .external_timeline import external_slice_pairs, restore_speech_blocks
 from ..plugin_logs import relay_plugin_logs
 from .no_speech import ASRNoSpeechError, response_has_no_speech, is_no_speech
+from .provider import (
+    ASRProviderSpec,
+    AvailabilityResult,
+    bearer_headers,
+    build_http_endpoint,
+    config_port,
+    config_text,
+    has_ready_plugin,
+    has_valid_port,
+    raise_for_probe_status,
+)
 
 
 @dataclass(frozen=True)
@@ -231,3 +242,55 @@ class CommonASRAdapter(ASRAdapter):
             source=str(payload.get("source") or "common-asr"),
             timeline_source=str(payload.get("timeline_source") or "external_segments"),
         )
+
+
+def _has_non_default_custom_asr(config) -> bool:
+    base_url = config_text(config, "asr_base_url")
+    if not base_url or not has_valid_port(config, "asr_port"):
+        return False
+    port = int(config.get("asr_port", 0))
+    if config_text(config, "asr_engine") == "common-asr":
+        return True
+    if config_text(config, "asr_custom_api_key"):
+        return True
+    normalized_url = base_url.rstrip("/").lower()
+    return not (normalized_url in ("http://127.0.0.1", "127.0.0.1") and port == 8000)
+
+
+def evaluate_availability(config, plugins) -> AvailabilityResult:
+    """Recognize common ASR from installed common-asr/1 plugins or custom server settings."""
+    if has_ready_plugin(plugins, "common-asr/1"):
+        return True, "plugin", []
+    if _has_non_default_custom_asr(config):
+        return True, "config", []
+    return False, "none", ["未识别到通用 ASR 插件或自定义服务地址"]
+
+
+async def check_connection_config(config, *, client_ctx=async_client) -> None:
+    """Probe the custom common-asr service `/health` endpoint and capabilities."""
+    endpoint = build_http_endpoint(config_text(config, "asr_base_url"), config_port(config, "asr_port"))
+    async with client_ctx(client_factory=httpx.AsyncClient, timeout=120.0) as client:
+        response = await client.get(
+            f"{endpoint}/health",
+            headers=bearer_headers(config_text(config, "asr_custom_api_key")),
+        )
+    raise_for_probe_status(response, "自定义 ASR")
+    payload = response.json()
+    capabilities = payload.get("capabilities") or {}
+    if payload.get("status") != "ok" or payload.get("ready") is not True:
+        raise ASRError("自定义 ASR：服务可访问，但 ASR 模型尚未就绪")
+    if not capabilities.get("timestamps") or not capabilities.get("external_segments"):
+        raise ASRError("自定义 ASR：服务缺少时间戳或外部分段能力")
+
+
+ASR_PROVIDER_SPEC = ASRProviderSpec(
+    id="common-asr",
+    label="自定义 ASR",
+    kind="plugin",
+    adapter_cls=CommonASRAdapter,
+    requires_verification=True,
+    supports_asr_boost=True,
+    plugin_api_version="common-asr/1",
+    evaluate_availability=evaluate_availability,
+    check_connection=check_connection_config,
+)

@@ -90,7 +90,7 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("reference_audio", full.message)
 
     async def test_subtitles_only_never_checks_tts_services(self):
-        with patch("modules.preflight.edge_tts.list_voices", new_callable=AsyncMock) as voices, \
+        with patch("edge_tts.list_voices", new_callable=AsyncMock) as voices, \
                 patch("modules.preflight.httpx.AsyncClient") as client:
             result = await preflight.run_preflight_check("tts", {"ttsBackend": "subtitles-only"})
         self.assertTrue(result.success)
@@ -170,7 +170,7 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_edge_tts_rejects_an_unknown_selected_voice(self):
         config = {"tts_backend": "edge-tts", "edge_voice": "missing"}
-        with patch("modules.preflight.edge_tts.list_voices", new=AsyncMock(return_value=[
+        with patch("edge_tts.list_voices", new=AsyncMock(return_value=[
             {"ShortName": "zh-CN-XiaoxiaoNeural"},
         ])):
             with self.assertRaisesRegex(preflight.PreflightError, "不存在所选音色"):

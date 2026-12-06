@@ -15,6 +15,7 @@ from ..llm import LLMConfig, is_configured
 from ..llm.contracts import RestructurePlan, TimedSourceRow
 from ..storage import save_json
 from ..subtitle_processing.editor import create_subtitle_editor
+from ..tts.consumer import resolve_tts_model_from_config
 from ..vtt_parser import VTTBlock
 
 
@@ -48,7 +49,7 @@ def _normalize_optimizer_config(config: dict) -> dict[str, object]:
 def create_optimizer(config: dict) -> SubtitleOptimizer:
     resolved = _normalize_optimizer_config(config)
     tts_backend = str(resolved.get("tts_backend", "") or "")
-    tts_model = resolved.get("minimax_model", "") if tts_backend == "minimax-tts" else resolved.get("fish_model", "")
+    tts_model = resolve_tts_model_from_config(tts_backend, resolved)
     cfg = LLMConfig(
         provider=str(resolved.get("llm_provider", "") or ""),
         base_url=str(resolved.get("llm_base_url", "") or ""),

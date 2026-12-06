@@ -24,6 +24,7 @@ from .base import ASRAdapter
 from .cloud_audio import audio_data_url, wav_duration
 from .models import ASRResult, ASRSegment
 from .no_speech import ASRNoSpeechError, response_has_no_speech, is_no_speech
+from .provider import ASRProviderSpec, AvailabilityResult, config_text
 
 
 _UPLOAD_POLICY_URL = "https://dashscope.aliyuncs.com/api/v1/uploads"
@@ -452,3 +453,64 @@ class FunASRAdapter(ASRAdapter):
             language_code=language,
             segments=segments if timestamps else [],
         )
+
+
+def _evaluate_qwen_flash_availability(config, plugins) -> AvailabilityResult:
+    """Report whether Qwen-Audio 3.1 ASR Flash API key and workspace ID exist."""
+    missing: list[str] = []
+    if not config_text(config, "qwen_asr_api_key"):
+        missing.append("千问 ASR API Key 未配置")
+    if not config_text(config, "qwen_asr_workspace_id"):
+        missing.append("百炼 Workspace ID 未配置")
+    return (False, "none", missing) if missing else (True, "config", [])
+
+
+async def _check_qwen_flash_connection(config, *, client_ctx=async_client) -> None:
+    api_key = config_text(config, "qwen_asr_api_key")
+    if not api_key:
+        raise ASRError("千问 ASR API Key 未配置")
+    workspace_id = config_text(config, "qwen_asr_workspace_id")
+    if not workspace_id:
+        raise ASRError("百炼 Workspace ID 未配置")
+    adapter = QwenAudio31ASRFlashAdapter(api_key=api_key, workspace_id=workspace_id)
+    async with client_ctx(client_factory=httpx.AsyncClient, timeout=120.0) as client:
+        await adapter.check_connection(client=client)
+
+
+def _evaluate_fun_asr_availability(config, plugins) -> AvailabilityResult:
+    """Report whether Fun-ASR API key is configured."""
+    if config_text(config, "qwen_asr_api_key"):
+        return True, "config", []
+    return False, "none", ["千问 ASR API Key 未配置"]
+
+
+async def _check_fun_asr_connection(config, *, client_ctx=async_client) -> None:
+    api_key = config_text(config, "qwen_asr_api_key")
+    if not api_key:
+        raise ASRError("千问 ASR API Key 未配置")
+    adapter = FunASRAdapter(api_key=api_key)
+    async with client_ctx(client_factory=httpx.AsyncClient, timeout=120.0) as client:
+        await adapter.check_connection(client=client)
+
+
+QWEN_FLASH_PROVIDER_SPEC = ASRProviderSpec(
+    id="qwen-audio-3.1-asr-flash",
+    label="千问 Qwen-Audio 3.1 ASR Flash",
+    kind="online",
+    adapter_cls=QwenAudio31ASRFlashAdapter,
+    requires_verification=True,
+    supports_asr_boost=False,
+    evaluate_availability=_evaluate_qwen_flash_availability,
+    check_connection=_check_qwen_flash_connection,
+)
+
+FUN_ASR_PROVIDER_SPEC = ASRProviderSpec(
+    id="fun-asr",
+    label="千问 Fun-ASR",
+    kind="online",
+    adapter_cls=FunASRAdapter,
+    requires_verification=True,
+    supports_asr_boost=True,
+    evaluate_availability=_evaluate_fun_asr_availability,
+    check_connection=_check_fun_asr_connection,
+)

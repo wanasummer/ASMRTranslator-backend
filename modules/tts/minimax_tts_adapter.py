@@ -22,6 +22,7 @@ voice_map convention; a ``default_voice`` override (via tts_engine) wins.
 
 import asyncio
 import os
+import re
 import sys
 import threading
 import time
@@ -35,8 +36,23 @@ from ..network import NetworkPolicy, async_client
 from ..audio_splitter import get_audio_duration
 from ..error import TTSError, _RetryableTTSError
 from ..io import open_write
+from ..text_normalization import strip_emotion_tags
 from .base import TTSAdapter
 from .models import VoiceInfo
+from .provider import (
+    AvailabilityResult,
+    TTSProviderSpec,
+    bearer_headers,
+    config_text,
+    raise_for_probe_status,
+)
+
+# MiniMax 语气词标签（speech-2.6 等不支持，需剥离以免被朗读出来）
+_MINIMAX_VOICE_TAG_RE = re.compile(
+    r"\((?:laughs|chuckle|coughs|clear-throat|groans|breath|pant|inhale|"
+    r"exhale|gasps|sniffs|sighs|snorts|burps|lip-smacking|humming|hissing|"
+    r"emm|sneezes)\)"
+)
 
 # ---- Global request throttle ----------------------------------------------
 # MiniMax enforces a per-minute request cap (error 1002 "rate limit exceeded
@@ -203,6 +219,13 @@ class MiniMaxTTSAdapter(TTSAdapter):
     @property
     def name(self) -> str:
         return "minimax-tts"
+
+    def prepare_text(self, text: str) -> str:
+        """Keep parenthetical voice tags only on MiniMax 2.8 models."""
+        model = getattr(self, "_model", "") or ""
+        if model in ("speech-2.8-hd", "speech-2.8-turbo"):
+            return strip_emotion_tags(text)
+        return strip_emotion_tags(_MINIMAX_VOICE_TAG_RE.sub("", text))
 
     async def synthesize(
         self,
@@ -991,3 +1014,52 @@ class MiniMaxTTSAdapter(TTSAdapter):
             )
             for vid, desc in _KNOWN_VOICES.items()
         ]
+
+
+DEFAULT_VOICE_MAP: dict[str, str] = {
+    "default": "Chinese (Mandarin)_Warm_Girl",
+    "female": "Chinese (Mandarin)_Warm_Girl",
+}
+
+
+def evaluate_availability(config, _plugins) -> AvailabilityResult:
+    """Report whether MiniMax API credentials are configured."""
+    if config_text(config, "minimax_api_key"):
+        return True, "config", []
+    return False, "none", ["MiniMax API Key 未配置"]
+
+
+async def check_connection_config(config, *, client_ctx=async_client, **_ignored) -> None:
+    """Probe the MiniMax T2A voice listing endpoint."""
+    probe_only = bool(config.get("probe_only", False))
+    api_key = config_text(config, "minimax_api_key")
+    voice = config_text(config, "minimax_voice")
+    if not api_key or (not probe_only and not voice):
+        raise TTSError("MiniMax API Key 或音色未配置")
+    async with client_ctx(client_factory=httpx.AsyncClient, timeout=120.0) as client:
+        response = await client.post(
+            "https://api.minimaxi.com/v1/get_voice",
+            headers={**bearer_headers(api_key), "Content-Type": "application/json"},
+            json={"voice_type": "all"},
+        )
+    raise_for_probe_status(response, "MiniMax TTS")
+    payload = response.json()
+    base_response = payload.get("base_resp") or {}
+    if int(base_response.get("status_code", 0)) != 0:
+        raise TTSError(f"MiniMax TTS：{base_response.get('status_msg') or '服务不可用'}")
+
+
+TTS_PROVIDER_SPEC = TTSProviderSpec(
+    id="minimax-tts",
+    label="MiniMax",
+    kind="online",
+    adapter_cls=MiniMaxTTSAdapter,
+    requires_verification=True,
+    supports_voice_catalog=True,
+    default_voice_map=DEFAULT_VOICE_MAP,
+    concurrency_cap=8,
+    model_config_key="minimax_model",
+    prepare_text_for_adapter=MiniMaxTTSAdapter.prepare_text,
+    evaluate_availability=evaluate_availability,
+    check_connection=check_connection_config,
+)

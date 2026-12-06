@@ -14,14 +14,14 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-import edge_tts
 import httpx
 
-from .network import async_client, async_operation
+from .network import async_client
 
-from .asr import FunASRAdapter, QwenAudio31ASRFlashAdapter
-from .error import ASRError, LLMError
+from .asr.consumer import check_asr_connection
+from .error import ASRError, LLMError, TTSError
 from .llm import LLMRuntime, LLMConfig, is_configured
+from .tts.consumer import check_tts_connection, resolve_tts_model_from_config
 
 
 class PreflightError(RuntimeError):
@@ -129,13 +129,14 @@ def _raise_for_status(response: httpx.Response, label: str) -> None:
 
 
 async def _check_llm(config: Mapping[str, Any]) -> None:
+    tts_backend = _text(config, "tts_backend")
     llm_config = LLMConfig(
         provider=_text(config, "llm_provider"),
         base_url=_text(config, "llm_base_url"),
         api_key=_text(config, "llm_api_key"),
         model=_text(config, "llm_model"),
-        tts_backend=_text(config, "tts_backend"),
-        tts_model=_text(config, "fish_model") or _text(config, "minimax_model"),
+        tts_backend=tts_backend,
+        tts_model=resolve_tts_model_from_config(tts_backend, config),
     )
     if not is_configured(llm_config):
         raise PreflightError("大模型配置不完整，请填写 Provider、模型和 API Key")
@@ -153,85 +154,10 @@ async def _check_llm(config: Mapping[str, Any]) -> None:
 
 
 async def _check_asr(config: Mapping[str, Any]) -> None:
-    engine = _text(config, "asr_engine")
-    if engine == "fish-asr":
-        api_key = _text(config, "asr_api_key")
-        if not api_key:
-            raise PreflightError("Fish ASR API Key 未配置")
-        async with async_client(client_factory=httpx.AsyncClient, timeout=120.0) as client:
-            response = await client.get(
-                "https://api.fish.audio/model",
-                headers=_headers(api_key),
-                params={"self": "true", "page_size": 1, "page_number": 1},
-            )
-        _raise_for_status(response, "Fish ASR")
-        return
-    if engine in {"qwen-audio-3.1-asr-flash", "fun-asr"}:
-        api_key = _text(config, "qwen_asr_api_key")
-        if not api_key:
-            raise PreflightError("千问 ASR API Key 未配置")
-        workspace_id = _text(config, "qwen_asr_workspace_id")
-        if engine == "qwen-audio-3.1-asr-flash" and not workspace_id:
-            raise PreflightError("百炼 Workspace ID 未配置")
-        adapter = (
-            QwenAudio31ASRFlashAdapter(api_key=api_key, workspace_id=workspace_id)
-            if engine != "fun-asr"
-            else FunASRAdapter(api_key=api_key)
-        )
-        try:
-            await adapter.check_connection()
-        except ASRError as exc:
-            raise PreflightError(str(exc)) from exc
-        return
-    if engine == "mimo-asr":
-        api_key = _text(config, "mimo_asr_api_key")
-        if not api_key:
-            raise PreflightError("MiMo ASR API Key 未配置")
-        async with async_client(client_factory=httpx.AsyncClient, timeout=120.0) as client:
-            response = await client.get(
-                "https://api.xiaomimimo.com/v1/models",
-                headers={"api-key": api_key},
-            )
-        _raise_for_status(response, "MiMo ASR")
-        return
-    if engine == "deepseek-asr":
-        api_key = _text(config, "deepseek_asr_api_key")
-        if not api_key:
-            raise PreflightError("DeepSeek ASR API Key 未配置")
-        async with async_client(client_factory=httpx.AsyncClient, timeout=120.0) as client:
-            response = await client.get(
-                "https://api.deepseek.com/models",
-                headers=_headers(api_key),
-            )
-        _raise_for_status(response, "DeepSeek ASR")
-        return
-    if engine == "moss-transcribe-diarize":
-        from .analysis_plugins import validate_endpoint
-        endpoint = validate_endpoint(_endpoint(_text(config, "asr_base_url"), _port(config, "asr_port")))
-        async with async_client(client_factory=httpx.AsyncClient, timeout=120.0) as client:
-            response = await client.get(endpoint + "/health")
-        _raise_for_status(response, "MOSS")
-        payload = response.json()
-        if (payload.get("service") != engine or payload.get("api_version") != "moss-transcribe-diarize/1"
-                or payload.get("status") != "ok" or payload.get("ready") is not True):
-            raise PreflightError("MOSS 服务身份不匹配或模型尚未就绪")
-        return
-    if engine != "common-asr":
-        raise PreflightError(f"不支持的 ASR 引擎：{engine or '未配置'}")
-
-    endpoint = _endpoint(_text(config, "asr_base_url"), _port(config, "asr_port"))
-    async with async_client(client_factory=httpx.AsyncClient, timeout=120.0) as client:
-        response = await client.get(
-            f"{endpoint}/health",
-            headers=_headers(_text(config, "asr_custom_api_key")),
-        )
-    _raise_for_status(response, "自定义 ASR")
-    payload = response.json()
-    capabilities = payload.get("capabilities") or {}
-    if payload.get("status") != "ok" or payload.get("ready") is not True:
-        raise PreflightError("自定义 ASR：服务可访问，但 ASR 模型尚未就绪")
-    if not capabilities.get("timestamps") or not capabilities.get("external_segments"):
-        raise PreflightError("自定义 ASR：服务缺少时间戳或外部分段能力")
+    try:
+        await check_asr_connection(config, client_ctx=async_client)
+    except (ASRError, ValueError) as exc:
+        raise PreflightError(str(exc)) from exc
 
 
 async def _check_chickenrice(config: Mapping[str, Any]) -> None:
@@ -258,81 +184,10 @@ async def _check_chickenrice(config: Mapping[str, Any]) -> None:
 
 
 async def _check_tts(config: Mapping[str, Any]) -> None:
-    backend = _text(config, "tts_backend")
-    if backend == "subtitles-only":
-        return
-    probe_only = bool(config.get("probe_only", False))
-    if backend == "common-tts":
-        from .tts.common_tts_adapter import CommonTTSAdapter
-        adapter = CommonTTSAdapter(manifest=config.get("common_tts_manifest", {}),
-            base_url=_text(config, "common_tts_base_url"), api_key=_text(config, "common_tts_api_key"),
-            parameters=config.get("common_tts_parameters", {}),
-            validate_parameters=not probe_only)
-        if not probe_only:
-            adapter.validate_reference_assets()
-        await adapter.health()
-        return
-    if backend == "edge-tts":
-        voices = await async_operation(
-            "https://speech.platform.bing.com",
-            lambda connection: edge_tts.list_voices(**connection.request_options),
-        )
-        selected = _text(config, "edge_voice")
-        if selected and not any(voice.get("ShortName") == selected for voice in voices):
-            raise PreflightError("Edge TTS 中不存在所选音色")
-        return
-
-    if backend == "fish-audio":
-        api_key = _text(config, "fish_api_key")
-        reference_id = _text(config, "fish_reference_id")
-        if not api_key or (not probe_only and not reference_id):
-            raise PreflightError("Fish Audio API Key 或音色未配置")
-        async with async_client(client_factory=httpx.AsyncClient, timeout=180.0) as client:
-            if probe_only:
-                response = await client.get(
-                    "https://api.fish.audio/model",
-                    headers=_headers(api_key),
-                    params={"self": "true", "page_size": 1, "page_number": 1},
-                )
-            else:
-                response = await client.get(
-                    f"https://api.fish.audio/model/{reference_id}",
-                    headers=_headers(api_key),
-                )
-        _raise_for_status(response, "Fish Audio TTS")
-        return
-
-    if backend == "minimax-tts":
-        api_key = _text(config, "minimax_api_key")
-        voice = _text(config, "minimax_voice")
-        if not api_key or (not probe_only and not voice):
-            raise PreflightError("MiniMax API Key 或音色未配置")
-        async with async_client(client_factory=httpx.AsyncClient, timeout=120.0) as client:
-            response = await client.post(
-                "https://api.minimaxi.com/v1/get_voice",
-                headers={**_headers(api_key), "Content-Type": "application/json"},
-                json={"voice_type": "all"},
-            )
-        _raise_for_status(response, "MiniMax TTS")
-        payload = response.json()
-        base_response = payload.get("base_resp") or {}
-        if int(base_response.get("status_code", 0)) != 0:
-            raise PreflightError(f"MiniMax TTS：{base_response.get('status_msg') or '服务不可用'}")
-        return
-
-    if backend == "mimo-tts":
-        api_key = _text(config, "mimo_api_key")
-        if not api_key:
-            raise PreflightError("MiMo TTS API Key 未配置")
-        async with async_client(client_factory=httpx.AsyncClient, timeout=120.0) as client:
-            response = await client.get(
-                "https://api.xiaomimimo.com/v1/models",
-                headers={"api-key": api_key, **_headers(api_key)},
-            )
-        _raise_for_status(response, "MiMo TTS")
-        return
-
-    raise PreflightError(f"不支持的 TTS 引擎：{backend or '未配置'}")
+    try:
+        await check_tts_connection(config, client_ctx=async_client)
+    except (TTSError, ValueError) as exc:
+        raise PreflightError(str(exc)) from exc
 
 
 async def _check_analysis(config, *, service, api_version, key, default):

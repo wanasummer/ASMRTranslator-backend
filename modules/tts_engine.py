@@ -7,45 +7,15 @@ directly.
 
 import asyncio
 import os
-import re
 import tempfile
 from typing import Optional
 
 from .tts import create_tts, EdgeTTSAdapter, TTSAdapter
+from .tts.consumer import get_default_voice_map, prepare_text_for_adapter
 from .tts.models import TTSSegmentContext
-from .text_normalization import strip_emotion_tags
 from .storage import move_document
 from .task_cache import SqliteResultCache, cache_key, file_digest, public_settings
 
-
-# Default voice mappings — per backend
-_BACKEND_VOICE_MAPS: dict[str, dict[str, str]] = {
-    "common-tts": {"default": ""},
-    "edge-tts": {
-        "default": "zh-CN-XiaoxiaoNeural",
-        "遥": "zh-CN-XiaoyiNeural",
-        "瑠衣": "zh-CN-XiaoxiaoNeural",
-        "female": "zh-CN-XiaoyiNeural",
-    },
-    "mimo-tts": {
-        "default": "mimo_default",
-        "遥": "茉莉",
-        "瑠衣": "冰糖",
-        "female": "冰糖",
-        "male": "Milo",
-    },
-    "fish-audio": {
-        "default": "default",
-        "遥": "default",
-        "瑠衣": "default",
-        "female": "default",
-        "male": "default",
-    },
-    "minimax-tts": {
-        "default": "Chinese (Mandarin)_Warm_Girl",
-        "female": "Chinese (Mandarin)_Warm_Girl",
-    },
-}
 
 # Lazy-init adapter shared across calls (edge-tts default). Keyed on the resolved
 # voice_map so a later `default_voice` override (or its absence) is never masked
@@ -55,45 +25,13 @@ _adapter_voice_map: Optional[dict[str, str]] = None
 
 
 def prepare_text_for_synthesis(adapter, text: str) -> str:
-    """Return the text to actually synthesize.
-
-    Emotion tags ([whispering] etc.) stay in the stored content but only the
-    backends that support them keep them:
-    - fish-audio understands the bracket tags natively;
-    - minimax-tts keeps them only on speech-2.8-hd/turbo, where the LLM emits
-      MiniMax voice-effect tags ((laughs) (sighs) ...) instead — bracket tags
-      are still stripped there (leftovers); on speech-2.6 both forms are
-      stripped (2.6 has no tag support and would read them aloud).
-    - every other backend strips the tags.
-    """
-    if callable(getattr(type(adapter), "prepare_text", None)):
-        return adapter.prepare_text(text)
-    name = getattr(adapter, "name", "")
-    if name == "fish-audio":
-        return text
-    if name == "minimax-tts":
-        model = getattr(adapter, "_model", "") or ""
-        if model in ("speech-2.8-hd", "speech-2.8-turbo"):
-            return strip_emotion_tags(text)  # 保留 (laughs) 等，只删方括号残留
-        return strip_emotion_tags(_strip_minimax_voice_tags(text))
-    return strip_emotion_tags(text)
-
-
-# MiniMax 语气词标签（speech-2.6 等不支持，需剥离以免被朗读出来）
-_MINIMAX_VOICE_TAG_RE = re.compile(
-    r"\((?:laughs|chuckle|coughs|clear-throat|groans|breath|pant|inhale|"
-    r"exhale|gasps|sniffs|sighs|snorts|burps|lip-smacking|humming|hissing|"
-    r"emm|sneezes)\)"
-)
-
-
-def _strip_minimax_voice_tags(text: str) -> str:
-    return _MINIMAX_VOICE_TAG_RE.sub("", text)
+    """Return the text to actually synthesize, delegated to the adapter/provider spec."""
+    return prepare_text_for_adapter(adapter, text)
 
 
 def _get_voice_map(backend: str) -> dict[str, str]:
     """Return default voice map for the given backend."""
-    return dict(_BACKEND_VOICE_MAPS.get(backend, _BACKEND_VOICE_MAPS["edge-tts"]))
+    return get_default_voice_map(backend)
 
 
 def _get_adapter(backend: str = "edge-tts",
@@ -132,7 +70,7 @@ def get_tts_adapter(backend: str = "edge-tts",
 
 
 # Expose VOICE_MAP for introspection / backward compat (default = edge-tts)
-VOICE_MAP = _BACKEND_VOICE_MAPS["edge-tts"]
+VOICE_MAP = get_default_voice_map("edge-tts")
 
 
 def get_tts_voice(speaker: Optional[str]) -> str:

@@ -32,6 +32,13 @@ from .base import ASRAdapter
 from .cloud_audio import wav_duration
 from .models import ASRResult, ASRSegment
 from .no_speech import response_has_no_speech
+from .provider import (
+    ASRProviderSpec,
+    AvailabilityResult,
+    bearer_headers,
+    config_text,
+    raise_for_probe_status,
+)
 
 _MIME_BY_EXT = {
     ".wav": "audio/wav",
@@ -187,3 +194,35 @@ class DeepSeekASRAdapter(ASRAdapter):
             language_code=language,
             segments=segments,
         )
+
+
+def evaluate_availability(config, plugins) -> AvailabilityResult:
+    """Report whether DeepSeek ASR credentials are configured."""
+    if config_text(config, "deepseek_asr_api_key"):
+        return True, "config", []
+    return False, "none", ["DeepSeek ASR API Key 未配置"]
+
+
+async def check_connection_config(config, *, client_ctx=async_client) -> None:
+    """Probe the DeepSeek models endpoint with Bearer credentials."""
+    api_key = config_text(config, "deepseek_asr_api_key")
+    if not api_key:
+        raise ASRError("DeepSeek ASR API Key 未配置")
+    async with client_ctx(client_factory=httpx.AsyncClient, timeout=120.0) as client:
+        response = await client.get(
+            "https://api.deepseek.com/models",
+            headers=bearer_headers(api_key),
+        )
+    raise_for_probe_status(response, "DeepSeek ASR")
+
+
+ASR_PROVIDER_SPEC = ASRProviderSpec(
+    id="deepseek-asr",
+    label="DeepSeek ASR",
+    kind="online",
+    adapter_cls=DeepSeekASRAdapter,
+    requires_verification=True,
+    supports_asr_boost=False,
+    evaluate_availability=evaluate_availability,
+    check_connection=check_connection_config,
+)
