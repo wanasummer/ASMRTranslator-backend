@@ -101,6 +101,8 @@ Examples:
                         help="Stateless single-segment TTS synthesis stdin protocol")
     parser.add_argument("--subtitle-llm", action="store_true",
                         help="Stateless subtitle LLM optimization/summarize/restructure stdin protocol")
+    parser.add_argument("--recognize-segment", action="store_true",
+                        help="Stateless single-segment ASR recognition stdin protocol")
     parser.add_argument("vtt", nargs="?", help="Path to Chinese subtitle VTT file")
     parser.add_argument("--output", "-o", default=None,
                         help="Output directory (default: ./output/<filename>)")
@@ -309,7 +311,7 @@ def main():
     parser = build_parser()
     args = parser.parse_args()
 
-    if args.synthesize_segment or args.subtitle_llm:
+    if args.synthesize_segment or args.subtitle_llm or args.recognize_segment:
         from contextlib import redirect_stdout
         try:
             payload = json.load(sys.stdin)
@@ -317,10 +319,17 @@ def main():
                 if args.synthesize_segment:
                     from modules.tts.atomic import synthesize_segment_payload
                     result = synthesize_segment_payload(payload)
-                else:
+                elif args.subtitle_llm:
                     from modules.subtitle_processing.atomic import run_subtitle_llm_payload
                     result = run_subtitle_llm_payload(payload)
+                else:
+                    from modules.asr.atomic import recognize_segment_payload
+                    result = recognize_segment_payload(payload)
             print(json.dumps(result, ensure_ascii=False, separators=(",", ":")), flush=True)
+        except PipelineError as error:
+            print(json.dumps({"success": False, "message": str(error),
+                              "error": error.to_payload()},
+                             ensure_ascii=False, separators=(",", ":")), flush=True)
         except Exception as error:
             print(json.dumps({"success": False, "message": str(error),
                               "error": unexpected_error(error).to_payload()},
