@@ -362,11 +362,20 @@ def run_pipeline(
     moss_recalibrate: bool = False,
     uvr_enabled: bool = False,
     uvr_endpoint: str = "http://127.0.0.1:8008",
+    asr_references: list[dict] | None = None,
+    script_path: str | None = None,
+    script_id: str | None = None,
 ) -> dict:
     from .detect import DetectConfig, create_detect_stage, detect_eligible, detect_cache_signature, validate_detect_selection
     from .vad.stage import run_analysis_stage
     from .vad.factory import resolve_vad_config
     from .detect.atom_detectors import atom_detector_for_backend
+    from .asr.references import ReferenceInput, create_reference_stage
+    from .proofreading import resolve_proofreading
+    proof = resolve_proofreading(
+        output_dir, vtt_path, asr_backend, asr_kwargs, asr_references, llm_kwargs,
+        script_id=script_id, script_path=script_path,
+    )
     if not 0 < vad_threshold < 1:
         raise ValueError("VAD threshold must be between 0 and 1")
     detect_config = DetectConfig(aligner=sentence_aligner, qwen_endpoint=qwen_align_endpoint,
@@ -599,6 +608,11 @@ def run_pipeline(
                             ],
                         })
 
+        transcripts = {}
+        if proof:
+            transcripts = create_reference_stage(proof.engines, output_dir, asr_max_concurrent).run(
+                ReferenceInput(analysis_audio.path, asr_backend, tuple(blocks)))
+
         speakers = set(b.speaker for b in blocks if b.speaker)
         if speakers:
             print(f"       Detected speakers: {', '.join(speakers)}")
@@ -612,6 +626,7 @@ def run_pipeline(
             subtitle_result = create_subtitle_stage(dict(llm_kwargs), output_dir).run(SubtitleStageInput(
                 tuple(blocks), source="subtitles" if vtt_path or asr_output_language == "zh" else "asr",
                 preserve_source_timeline=detect_stage is not None or asr_preserve_timeline,
+                transcripts=transcripts, script_lines=proof.lines if proof else (),
             ))
             blocks = list(subtitle_result.blocks)
             enhance_stats = subtitle_result.stats

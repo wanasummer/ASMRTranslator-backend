@@ -17,6 +17,7 @@ def write_segment_decisions_audit(
     source: str,
     summary: str,
     user_prompt: str,
+    transcripts: dict[int, dict[str, str]] | None = None,
 ) -> str:
     """Save keep/delete decisions and reasons into the project SQLite database."""
     initialize_project(output_dir)
@@ -36,6 +37,9 @@ def write_segment_decisions_audit(
             "sentences": list(decision.sentences) if decision else [],
             "reason": decision.reason if decision else "",
         })
+        if transcripts:
+            records[-1]["asr"] = transcripts[idx]
+            records[-1]["scriptLine"] = decision.script_line if decision else ""
     path = Path(output_dir) / "llm_subtitles" / "decisions.json"
     return save_json(
         str(path),

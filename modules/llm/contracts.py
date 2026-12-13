@@ -39,6 +39,20 @@ class SegmentDecision:
     action: Literal["keep", "delete"]
     sentences: tuple[str, ...] = ()
     reason: str = ""
+    script_line: str = ""
+
+
+class ScriptMatcher(Protocol):
+    async def match(self, lines: tuple[str, ...], previous: Sequence[str],
+                    current: dict[str, str], following: Sequence[TextRow],
+                    position: int, total: int, last_match: int | None) -> int | None: ...
+
+
+@dataclass(frozen=True)
+class Proofreading:
+    transcripts: dict[int, dict[str, str]]
+    lines: tuple[str, ...]
+    matcher: ScriptMatcher
 
 
 class TextGenerator(Protocol):
@@ -73,6 +87,7 @@ class SegmentOptimize(Protocol):
         source: Literal["asr", "subtitles"] = "asr",
         user_prompt: str = "",
         allow_split: bool = True,
+        proof: Proofreading | None = None,
     ) -> dict[int, SegmentDecision]: ...
 
 

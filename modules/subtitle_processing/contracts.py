@@ -1,6 +1,6 @@
 """Immutable subtitle-stage handoff; implementations copy legacy mutable blocks."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, Protocol
 from ..vtt_parser import VTTBlock
 
@@ -11,6 +11,8 @@ class SubtitleStageInput:
     source: Literal["subtitles", "asr"] = "subtitles"
     preserve_timeline: bool = False
     preserve_source_timeline: bool = False
+    transcripts: dict[int, dict[str, str]] = field(default_factory=dict)
+    script_lines: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -100,7 +100,8 @@ def build_segment_system(
 {prompt_text}"""
 
 
-def format_segment_user(block: TextRow) -> str:
+def format_segment_user(block: TextRow, transcripts: dict[str, str] | None = None,
+                        script_line: str = "") -> str:
     """Format exactly one segment as a compact JSON object."""
     payload: dict[str, object] = {
         "index": block.index,
@@ -109,4 +110,7 @@ def format_segment_user(block: TextRow) -> str:
     speaker = getattr(block, "speaker", None)
     if isinstance(speaker, str) and speaker.strip():
         payload["speaker"] = speaker.strip()
+    if transcripts:
+        payload["asr"] = transcripts
+        payload["scriptLine"] = script_line or None
     return json.dumps(payload, ensure_ascii=False)

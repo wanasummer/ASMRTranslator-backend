@@ -3,6 +3,7 @@ import asyncio
 from copy import copy
 from ..error import LLMError, PipelineError
 from ..llm import LLMConfig, is_configured
+from ..llm.contracts import Proofreading
 from ..llm.factory import LLMCapabilities
 from .artifacts import write_segment_decisions_audit
 from .contracts import SubtitleStageInput, SubtitleStageResult
@@ -37,7 +38,10 @@ class LLMSubtitleStage:
         if self.capabilities is None:
             raise ValueError('Configured subtitle stage requires LLM capabilities')
         if value.source == 'asr':
-            blocks, stats = await self._translate_asr(blocks, value.preserve_timeline, value.preserve_source_timeline)
+            proof = (Proofreading(value.transcripts, value.script_lines, self.capabilities.script_match)
+                     if value.transcripts else None)
+            blocks, stats = await self._translate_asr(
+                blocks, value.preserve_timeline, value.preserve_source_timeline or bool(proof), proof)
         else:
             blocks, stats = await self._polish_existing(blocks)
         return SubtitleStageResult(tuple(blocks), stats)
@@ -109,6 +113,7 @@ class LLMSubtitleStage:
         slice_blocks,
         preserve_timeline=False,
         preserve_source_timeline=False,
+        proof: Proofreading | None = None,
     ):
         """Translate, optimize, and decide keep/delete per ASR segment in one pass."""
         print(f"       [llm] 大模型逐段翻译与优化已启用 ({self.cfg.provider}: {self.cfg.model})")
@@ -135,6 +140,7 @@ class LLMSubtitleStage:
                 source="asr",
                 user_prompt=self.cfg.translation_prompt,
                 allow_split=not preserve_source_timeline,
+                proof=proof,
             )
         except PipelineError:
             if summary_error:
@@ -145,6 +151,7 @@ class LLMSubtitleStage:
             write_segment_decisions_audit(
                 self.output_dir, translatable, decisions,
                 source="asr", summary=summary, user_prompt=self.cfg.translation_prompt,
+                transcripts=proof.transcripts if proof else None,
             )
 
         per_slice = {

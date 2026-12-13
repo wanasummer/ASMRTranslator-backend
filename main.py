@@ -251,6 +251,11 @@ Examples:
                         help="Optional custom translation/optimization prompt injected into "
                              "LLM per-segment processing (overrides translation_prompt inside "
                              "--llm-kwargs).")
+    parser.add_argument("--import-script", action="store_true", help="Import a script from JSON stdin {path, outputDir}")
+    script = parser.add_mutually_exclusive_group()
+    script.add_argument("--script-id", help="Project-local script document ID")
+    script.add_argument("--script-path", help="Import a TXT, Markdown or DOCX script for ASR proofreading")
+    parser.add_argument("--asr-references", help="JSON array of additional {backend, kwargs} engines, or - for stdin")
     parser.add_argument("--asr-backend", type=str, default="fish-asr",
                         choices=get_available_asr_backends(),
                         help="ASR engine used to generate subtitles when no VTT "
@@ -311,12 +316,15 @@ def main():
     parser = build_parser()
     args = parser.parse_args()
 
-    if args.synthesize_segment or args.subtitle_llm or args.recognize_segment:
+    if args.import_script or args.synthesize_segment or args.subtitle_llm or args.recognize_segment:
         from contextlib import redirect_stdout
         try:
             payload = json.load(sys.stdin)
             with redirect_stdout(sys.stderr):
-                if args.synthesize_segment:
+                if args.import_script:
+                    from modules.script_document import import_script
+                    result = {"success": True, "script": import_script(payload["path"], payload["outputDir"])}
+                elif args.synthesize_segment:
                     from modules.tts.atomic import synthesize_segment_payload
                     result = synthesize_segment_payload(payload)
                 elif args.subtitle_llm:
@@ -347,6 +355,12 @@ def main():
             raise SystemExit(1) from error
         return
 
+    if args.asr_references == "-":
+        # When common TTS also uses stdin, its existing JSON payload follows this line.
+        raw = sys.stdin.buffer.readline(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024:
+            parser.error("校对 ASR 参数超过 1 MiB")
+        args.asr_references = raw.decode("utf-8")
     if args.tts_backend_kwargs_stdin:
         if args.tts_backend != "common-tts" or args.tts_backend_kwargs:
             parser.error("--tts-backend-kwargs-stdin 仅用于 common-tts，且不能同时使用 --tts-backend-kwargs")
@@ -673,6 +687,12 @@ def main():
         except json.JSONDecodeError as e:
             raise ConfigurationError(descriptor("CFG_ASR_KEY_MISSING"), detail=str(e)) from e
 
+    try:
+        references = json.loads(args.asr_references) if args.asr_references is not None else []
+    except json.JSONDecodeError:
+        parser.error("--asr-references 需要有效的 JSON 数组")
+    if not isinstance(references, list):
+        parser.error("--asr-references 需要 JSON 数组")
     result = run_pipeline(
         audio_path=args.audio,
         vtt_path=args.vtt,
@@ -702,6 +722,9 @@ def main():
         llm_kwargs=llm_kwargs,
         asr_kwargs=asr_kwargs,
         asr_backend=args.asr_backend,
+        asr_references=references,
+        script_path=args.script_path,
+        script_id=args.script_id,
         asr_max_concurrent=args.asr_max_concurrent,
         vad_enabled=not args.no_vad,
         detect_enabled=args.detect_stage,
