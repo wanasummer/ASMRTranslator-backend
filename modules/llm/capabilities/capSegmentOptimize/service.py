@@ -104,54 +104,64 @@ class SegmentOptimizeCapability(BatchedCapability):
         keys: dict[int, str] = {}
         decisions: dict[int, SegmentDecision] = {}
         recovery_errors: dict[int, PipelineError] = {}
+        total_blocks = len(blocks)
+        done_blocks = 0
+        if on_progress is not None:
+            on_progress(0, total_blocks)
 
         async def _process_one(block: TextRow) -> None:
-            user_text = format_segment_user(block)
-            key = cache_key({
-                "operation": "segment-optimize", "version": 1, "source": source,
-                "index": block.index, "speaker": getattr(block, "speaker", None),
-                "text": block.text, "summary": summary, "system_hash": system_hash,
-                "settings": settings_snapshot,
-            })
-            keys[block.index] = key
-            if self.cache:
-                loaded = _load_cached_decision(self.cache.load(key), block.index)
-                if loaded is not None:
-                    decisions[block.index] = loaded
-                    return
-            budget = max(self.cfg.max_tokens, 512)
-            for attempt in range(self.cfg.max_retries + 1):
-                try:
-                    raw = await self.runtime.complete(system, user_text, max_tokens=budget)
-                except LLMError as error:
-                    recovery_errors[block.index] = error
-                    if not error.descriptor.retryable:
-                        print(f"       [warn] LLM 片段 {block.index} 请求失败: {error}")
-                        return
-                    if attempt == self.cfg.max_retries:
-                        print(f"       [warn] LLM 片段 {block.index} 请求重试耗尽: {error}")
-                    continue
-
-                decision = parse_segment_decision(raw, block.index)
-                if decision is not None:
-                    decisions[block.index] = decision
-                    if self.cache:
-                        self.cache.save(keys[block.index], {
-                            "action": decision.action,
-                            "sentences": list(decision.sentences),
-                            "reason": decision.reason,
-                        })
-                    return
-
-                parse_error = LLMError(
-                    descriptor("LLM_RESPONSE_INVALID"),
-                    detail=f"片段 {block.index} 返回格式无效：{raw[:300]!r}",
-                    context={"segment": block.index, "operation": "segment-optimize"},
-                )
-                recovery_errors[block.index] = parse_error
+            nonlocal done_blocks
+            try:
+                user_text = format_segment_user(block)
+                key = cache_key({
+                    "operation": "segment-optimize", "version": 1, "source": source,
+                    "index": block.index, "speaker": getattr(block, "speaker", None),
+                    "text": block.text, "summary": summary, "system_hash": system_hash,
+                    "settings": settings_snapshot,
+                })
+                keys[block.index] = key
                 if self.cache:
-                    self.cache.fail(self.runtime.request_key(system, user_text, budget), parse_error)
-                print(f"       [warn] LLM 片段 {block.index} 响应解析失败（第 {attempt + 1} 次）")
+                    loaded = _load_cached_decision(self.cache.load(key), block.index)
+                    if loaded is not None:
+                        decisions[block.index] = loaded
+                        return
+                budget = max(self.cfg.max_tokens, 512)
+                for attempt in range(self.cfg.max_retries + 1):
+                    try:
+                        raw = await self.runtime.complete(system, user_text, max_tokens=budget)
+                    except LLMError as error:
+                        recovery_errors[block.index] = error
+                        if not error.descriptor.retryable:
+                            print(f"       [warn] LLM 片段 {block.index} 请求失败: {error}")
+                            return
+                        if attempt == self.cfg.max_retries:
+                            print(f"       [warn] LLM 片段 {block.index} 请求重试耗尽: {error}")
+                        continue
+
+                    decision = parse_segment_decision(raw, block.index)
+                    if decision is not None:
+                        decisions[block.index] = decision
+                        if self.cache:
+                            self.cache.save(keys[block.index], {
+                                "action": decision.action,
+                                "sentences": list(decision.sentences),
+                                "reason": decision.reason,
+                            })
+                        return
+
+                    parse_error = LLMError(
+                        descriptor("LLM_RESPONSE_INVALID"),
+                        detail=f"片段 {block.index} 返回格式无效：{raw[:300]!r}",
+                        context={"segment": block.index, "operation": "segment-optimize"},
+                    )
+                    recovery_errors[block.index] = parse_error
+                    if self.cache:
+                        self.cache.fail(self.runtime.request_key(system, user_text, budget), parse_error)
+                    print(f"       [warn] LLM 片段 {block.index} 响应解析失败（第 {attempt + 1} 次）")
+            finally:
+                done_blocks += 1
+                if on_progress is not None:
+                    on_progress(done_blocks, total_blocks)
 
         # Warm the provider prefix cache with the first request before fanning out.
         await _process_one(blocks[0])

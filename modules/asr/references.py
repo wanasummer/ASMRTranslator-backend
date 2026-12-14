@@ -496,6 +496,7 @@ class ParallelReferenceStage:
         *,
         pre_extracted_chunks: Sequence[AudioChunk] | None = None,
         local_gpu_lock: threading.Lock | None = None,
+        progress_gate: threading.Event | None = None,
     ) -> RawReferenceRun:
         spans = resolve_coarse_spans((), coarse_slices)
         return self._execute_spans(
@@ -503,6 +504,7 @@ class ParallelReferenceStage:
             spans,
             pre_extracted_chunks=pre_extracted_chunks,
             local_gpu_lock=local_gpu_lock,
+            progress_gate=progress_gate,
         )
 
     def _execute_spans(
@@ -512,6 +514,7 @@ class ParallelReferenceStage:
         *,
         pre_extracted_chunks: Sequence[AudioChunk] | None = None,
         local_gpu_lock: threading.Lock | None = None,
+        progress_gate: threading.Event | None = None,
     ) -> RawReferenceRun:
         t0 = time.perf_counter()
         if not self.engines or not spans:
@@ -598,14 +601,22 @@ class ParallelReferenceStage:
         )
 
         progress_done = cached_count
-        if total_units > 0:
-            print_progress("asr", f"正在校对语音 ({progress_done}/{total_units})", progress_done, total_units)
+
+        def _emit_ref_progress() -> None:
+            if total_units > 0 and (progress_gate is None or progress_gate.is_set()):
+                print_progress(
+                    "asr.reference",
+                    f"正在校对语音 ({progress_done}/{total_units})",
+                    progress_done,
+                    total_units,
+                )
+
+        _emit_ref_progress()
 
         def _advance(delta: int = 1) -> None:
             nonlocal progress_done
             progress_done = min(total_units, progress_done + delta)
-            if total_units > 0:
-                print_progress("asr", f"正在校对语音 ({progress_done}/{total_units})", progress_done, total_units)
+            _emit_ref_progress()
 
         with tempfile.TemporaryDirectory(prefix="asmr_ref_slices_") as tmpdir:
             if missing_clip_spans:

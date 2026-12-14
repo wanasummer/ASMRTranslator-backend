@@ -116,7 +116,7 @@ class AsrStage:
             or any(e.backend not in LOCAL_GPU_BACKENDS for e in stage_input.proofreading_engines)
         ):
             try:
-                print_progress("asr", "正在提取音频切片", 0, 1)
+                print_progress("asr.extract", "正在提取音频切片", 0, 1)
                 shared_chunks = extraction.extract_ranges(
                     stage_input.audio_path,
                     [(r.start, r.end) for r in final_slices],
@@ -125,13 +125,14 @@ class AsrStage:
                     channels=1,
                     max_workers=8,
                 )
-                print_progress("asr", "正在提取音频切片", 1, 1)
+                print_progress("asr.extract", "正在提取音频切片", 1, 1)
             except Exception:
                 shared_chunks = None
 
         if is_sliced and shared_chunks is not None:
             adapter.pre_extracted_chunks = shared_chunks
 
+        primary_done = threading.Event() if parallel_refs_active else None
         ref_executor = ThreadPoolExecutor(max_workers=1) if parallel_refs_active else None
         ref_future = (
             ref_executor.submit(
@@ -140,6 +141,7 @@ class AsrStage:
                 final_slices,
                 pre_extracted_chunks=shared_chunks,
                 local_gpu_lock=local_gpu_lock,
+                progress_gate=primary_done,
             )
             if ref_executor is not None and ref_stage is not None
             else None
@@ -191,17 +193,28 @@ class AsrStage:
                         f"       [asr] 服务来源 {getattr(doc_result, 'source', stage_input.asr_backend)}，"
                         f"时间轴 {getattr(doc_result, 'timeline_source', 'model')}"
                     )
+                    if not primary_degraded:
+                        print_progress("asr.transcribe", "正在识别语音", 1, 1)
+                print_progress("asr", "正在生成字幕", 1, 1)
             finally:
                 if gpu_locked:
                     local_gpu_lock.release()
         finally:
             if ref_future is not None:
+                if not ref_future.done():
+                    print_progress("asr.reference", "正在校对语音", 0, 1)
+                if primary_done is not None:
+                    primary_done.set()
                 try:
                     raw_ref_run = ref_future.result()
                 except Exception as exc:
                     msg = f"校对 ASR 调度异常，已跳过: {exc}"
                     print(f"       [asr-ref-warn] {msg}")
                     warnings.append(msg)
+                else:
+                    print_progress("asr.reference", "语音校对完成", 1, 1)
+            elif primary_done is not None:
+                primary_done.set()
             if ref_executor is not None:
                 ref_executor.shutdown(wait=True)
 
@@ -232,7 +245,6 @@ class AsrStage:
                     ))
 
         print(f"       ASR 生成 {len(blocks)} 个字幕块")
-        print_progress("asr", "正在生成字幕", 1, 1)
         try:
             asr_vtt = write_asr_subtitles(stage_input.output_dir, blocks)
             print(f"       [asr] 原始字幕已保存: {asr_vtt}")

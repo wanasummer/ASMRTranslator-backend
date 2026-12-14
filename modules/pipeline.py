@@ -202,7 +202,11 @@ def run_pipeline_with_config(
                 "uvr" if config.uvr_enabled and not vtt_path else "original",
                 **({"endpoint": config.uvr_endpoint} if config.uvr_enabled and not vtt_path else {}),
             )
+            if config.uvr_enabled and not vtt_path:
+                print_progress("prepare", "正在进行人声分离", 0, 1)
             analysis_audio = _required_stage("AUDIO_DSP_FAILED", preparation.prepare, audio_path, Path(output_dir))
+            if config.uvr_enabled and not vtt_path:
+                print_progress("prepare", "正在进行人声分离", 1, 1)
             asr_cache_key = None
             if not vtt_path and os.path.isfile(audio_path):
                 asr_cache_key = cache_key({
@@ -271,10 +275,12 @@ def run_pipeline_with_config(
                     and any(not getattr(b, "skip_tts", False) and (b.text or "").strip() for b in blocks)
                 ):
                     try:
+                        print_progress("asr.detect", "正在优化断句与时间轴", 0, 1)
                         detected = detect_stage.run(DetectStageInput(tuple(blocks)), output_dir)
                         blocks = list(detected.blocks)
                         detect_summary = detected.summary
                         asr_artifacts.write_asr_subtitles(output_dir, blocks, "detected.vtt")
+                        print_progress("asr.detect", "正在优化断句与时间轴", 1, 1)
                     except Exception as exc:
                         if not proof:
                             raise

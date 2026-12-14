@@ -75,7 +75,13 @@ class LLMSubtitleStage:
     async def _polish_existing(self, blocks) -> tuple[list, dict]:
         """Run plot summary + one-step per-segment keep/delete/polish decisions."""
         print(f"       [llm] 大模型字幕优化已启用 ({self.cfg.provider}: {self.cfg.model})")
+        print_progress("llm", "正在分析整体情节", 0, 1)
         summary, summary_error = await self._summarize_with_fallback(blocks)
+
+        def _llm_progress(done: int, total: int) -> None:
+            if total > 0:
+                print_progress("llm", "正在优化字幕", done, total)
+
         try:
             decisions = await self.segment_optimizer.process(
                 blocks,
@@ -83,6 +89,7 @@ class LLMSubtitleStage:
                 source="subtitles",
                 user_prompt=self.cfg.translation_prompt,
                 allow_split=False,
+                on_progress=_llm_progress,
             )
         except PipelineError:
             if summary_error:
@@ -149,14 +156,17 @@ class LLMSubtitleStage:
                             "total": len(blocks), "failed_batches": 0,
                             "summary_ok": False}, []
 
+        print_progress("llm", "正在分析整体情节", 0, 1)
         summary, summary_error = await self._summarize_with_fallback(translatable)
         warnings: list[str] = []
         if summary_error is not None:
             warnings.append(f"剧情摘要生成失败，已继续校对翻译: {summary_error}")
 
+        progress_label = "正在校对与翻译" if proof is not None else "正在翻译与优化字幕"
+
         def _llm_progress(done: int, total: int) -> None:
             if total > 0:
-                print_progress("llm", "正在校对与翻译", done, total)
+                print_progress("llm", progress_label, done, total)
 
         try:
             process_kwargs: dict[str, object] = {
@@ -164,9 +174,8 @@ class LLMSubtitleStage:
                 "user_prompt": self.cfg.translation_prompt,
                 "allow_split": not preserve_source_timeline,
                 "proof": proof,
+                "on_progress": _llm_progress,
             }
-            if proof is not None:
-                process_kwargs["on_progress"] = _llm_progress
             decisions = await self.segment_optimizer.process(
                 translatable,
                 summary,

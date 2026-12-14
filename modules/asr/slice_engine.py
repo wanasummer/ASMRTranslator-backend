@@ -383,7 +383,7 @@ def process_audio(
     if pre_extracted_chunks is not None:
         chunks = list(pre_extracted_chunks)
     else:
-        print_progress("asr", "正在提取音频切片", 0, 1)
+        print_progress("asr.extract", "正在提取音频切片", 0, 1)
         extract_kwargs = {}
         if sample_rate != 24000 or channels != 2:
             extract_kwargs = {"sample_rate": sample_rate, "channels": channels}
@@ -393,14 +393,14 @@ def process_audio(
             slices_dir,
             **extract_kwargs,
         )
-        print_progress("asr", "正在提取音频切片", 1, 1)
+        print_progress("asr.extract", "正在提取音频切片", 1, 1)
         print(f"       [asr] 切片提取完成：{len(chunks)} 个 WAV，"
               f"耗时 {time.perf_counter() - t0:.1f}s")
 
     # 2. Parallel transcription.
     def _progress(done: int, total: int) -> None:
         print(f"       [asr] 语音识别：{done}/{total}")
-        print_progress("asr", "正在识别语音", done, total)
+        print_progress("asr.transcribe", "正在识别语音", done, total)
 
     t1 = time.perf_counter()
     effective_extra_429 = (
@@ -435,7 +435,7 @@ def process_audio(
     # one already-deduped fragment be consumed twice and recreate duplicate
     # sentences downstream.
     t2 = time.perf_counter()
-    print_progress("asr", "正在切分句子", 0, 1)
+    print_progress("asr.sentence", "正在切分句子", 0, 1)
     sentences: list[SentenceSegment] = []
     _, fragment_buckets = _partition_fragments_by_slice(abs_segs, slices)
     for parts in fragment_buckets:
@@ -444,7 +444,7 @@ def process_audio(
             boundary_cfg=cfg["boundary"],
             sentence_cfg=cfg["sentence"],
         ))
-    print_progress("asr", "正在切分句子", 1, 1)
+    print_progress("asr.sentence", "正在切分句子", 1, 1)
     print(f"       [asr] 句段合并完成：{len(sentences)} 句，"
           f"耗时 {time.perf_counter() - t2:.1f}s")
 

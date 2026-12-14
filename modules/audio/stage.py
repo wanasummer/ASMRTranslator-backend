@@ -211,6 +211,7 @@ class AudioDubbingStage:
         work_dir = intermediate_dir(stage_input.output_dir, "chunk_0")
         os.makedirs(work_dir, exist_ok=True)
 
+        print_progress("tts", "正在切分原始音频", 0, 1)
         segments = run_required_stage(
             "AUDIO_SPLIT_FAILED",
             split_audio,
@@ -265,6 +266,7 @@ class AudioDubbingStage:
             phantom_reverb_mix=cfg.phantom_reverb_mix,
             phantom_lowpass_hz=cfg.phantom_lowpass_hz,
         )
+        print_progress("building", "正在处理配音片段", 0, 1)
         segments = run_required_stage(
             "AUDIO_DSP_FAILED",
             handler_chain.run,
