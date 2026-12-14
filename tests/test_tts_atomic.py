@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -102,6 +103,7 @@ class AtomicTtsTests(unittest.TestCase):
             stdout = StringIO()
             stdin = StringIO(json.dumps({"text": "测试", "outputPath": str(target)}))
             with (
+                patch.dict(os.environ),
                 patch.object(sys, "argv", ["main.py", "--synthesize-segment"]),
                 patch.object(sys, "stdin", stdin),
                 patch("modules.tts.atomic.synthesize_segment_payload", side_effect=fake_synth),

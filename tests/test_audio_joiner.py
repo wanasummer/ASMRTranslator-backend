@@ -1,6 +1,6 @@
 from io import StringIO
 from modules.storage import read_text
-"""Tests for modules.audio_joiner (follow-original cap-accelerate + follow-translation cap).
+"""Tests for modules.audio.joiner (follow-original cap-accelerate + follow-translation cap).
 
 Run from the project root:  python -m unittest tests.test_audio_joiner
 Offline — synthetic WAVs are written with the stdlib `wave` module; the atempo
@@ -25,7 +25,7 @@ if _ROOT not in sys.path:
 
 from pydub import AudioSegment
 
-from modules.audio_joiner import (
+from modules.audio.joiner import (
     apply_follow_translation_cap,
     build_dual_segments,
     build_sync_segments,
@@ -351,7 +351,7 @@ class JoinOverlapTest(unittest.TestCase):
         return seg
 
     def test_overlap_shortens_total(self):
-        from modules.audio_joiner import join_audio
+        from modules.audio.joiner import join_audio
         with tempfile.TemporaryDirectory() as d:
             segs = [self._seg(d, 0, 1000), self._seg(d, 1, 800, overlap_ms=200)]
             out = os.path.join(d, "joined.wav")
@@ -361,7 +361,7 @@ class JoinOverlapTest(unittest.TestCase):
             self.assertLess(abs(len(joined) - 1600), 30)
 
     def test_no_overlap_is_plain_concat(self):
-        from modules.audio_joiner import join_audio
+        from modules.audio.joiner import join_audio
         with tempfile.TemporaryDirectory() as d:
             segs = [self._seg(d, 0, 1000), self._seg(d, 1, 800)]
             out = os.path.join(d, "joined.wav")

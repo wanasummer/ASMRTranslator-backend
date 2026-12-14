@@ -1,7 +1,7 @@
 """Stable ports for reusable text generation and domain-specific capabilities."""
 
 from dataclasses import dataclass, field
-from typing import Literal, Protocol, Sequence
+from typing import Callable, Literal, Protocol, Sequence
 from ..task_cache import ResultCache
 
 
@@ -33,26 +33,33 @@ class RestructurePlan:
 
 
 @dataclass(frozen=True)
+class ReferenceSpan:
+    """Coarse reference ASR span overlapping one or more subtitle rows."""
+    backend: str
+    start_ms: int
+    end_ms: int
+    text: str
+
+
+@dataclass(frozen=True)
 class SegmentDecision:
-    """Decision for one source segment: keep (with translated/polished sentences) or delete."""
+    """Decision for one source segment: keep, delete, or merge adjacent rows."""
     index: int
-    action: Literal["keep", "delete"]
+    action: Literal["keep", "delete", "merge"]
     sentences: tuple[str, ...] = ()
     reason: str = ""
     script_line: str = ""
-
-
-class ScriptMatcher(Protocol):
-    async def match(self, lines: tuple[str, ...], previous: Sequence[str],
-                    current: dict[str, str], following: Sequence[TextRow],
-                    position: int, total: int, last_match: int | None) -> int | None: ...
+    merged_indices: tuple[int, ...] = ()
+    degraded: bool = False
 
 
 @dataclass(frozen=True)
 class Proofreading:
     transcripts: dict[int, dict[str, str]]
     lines: tuple[str, ...]
-    matcher: ScriptMatcher
+    reference_spans: tuple[ReferenceSpan, ...] = ()
+    allow_merge: bool = True
+    fail_open: bool = True
 
 
 class TextGenerator(Protocol):
@@ -88,6 +95,7 @@ class SegmentOptimize(Protocol):
         user_prompt: str = "",
         allow_split: bool = True,
         proof: Proofreading | None = None,
+        on_progress: Callable[[int, int], None] | None = None,
     ) -> dict[int, SegmentDecision]: ...
 
 

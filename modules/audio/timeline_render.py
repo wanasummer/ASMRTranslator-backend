@@ -16,9 +16,11 @@ import subprocess
 from tempfile import TemporaryDirectory
 from typing import Protocol
 
-from .audio_joiner import SegmentPlacement, get_ffmpeg_path
-from .speech_pace import landing_hint_ms
-from .storage import address, read_bytes, read_json
+from ..ffmpeg import get_ffmpeg_path
+from ..speech_pace import landing_hint_ms
+from ..storage import address, read_bytes, read_json
+from ..subtitle_timeline import SegmentPlacement
+from .loudness import gated_rms_db
 
 
 class TimelineRenderError(RuntimeError):
@@ -73,19 +75,7 @@ class ArrangementAudioAdapter(Protocol):
 
 def perceived_db(audio) -> float | None:
     """Same gated multi-channel 20 ms RMS reference used by studioLoudness.ts."""
-    samples = audio.get_array_of_samples()
-    window = max(1, int(audio.frame_rate * 0.02)) * audio.channels
-    scale = float(1 << (audio.sample_width * 8 - 1))
-    energies = [
-        sum((sample / scale) ** 2 for sample in samples[i:i + window]) / len(samples[i:i + window])
-        for i in range(0, len(samples), window)
-    ]
-    values = [energy for energy in energies if energy > 0]
-    if not values:
-        return None
-    gate = max(max(values) * 0.0001, 0.000001)
-    kept = [energy for energy in values if energy >= gate] or values
-    return 10 * math.log10(sum(kept) / len(kept))
+    return gated_rms_db(audio, window_ms=20, mono=False, rel_gate_db=40.0, floor_db=-60.0)
 
 
 class _PydubTimelineBase:

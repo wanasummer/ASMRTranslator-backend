@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -202,6 +203,7 @@ class AtomicAsrTests(unittest.TestCase):
             stdout = StringIO()
             stdin = StringIO(json.dumps({"audioPath": str(source), "startMs": 0, "endMs": 500}))
             with (
+                patch.dict(os.environ),
                 patch.object(sys, "argv", ["main.py", "--recognize-segment"]),
                 patch.object(sys, "stdin", stdin),
                 patch("modules.asr.atomic.recognize_segment_payload",
@@ -217,6 +219,7 @@ class AtomicAsrTests(unittest.TestCase):
             err_stdout = StringIO()
             err_stdin = StringIO(json.dumps({"audioPath": str(source), "startMs": 0, "endMs": 500}))
             with (
+                patch.dict(os.environ),
                 patch.object(sys, "argv", ["main.py", "--recognize-segment"]),
                 patch.object(sys, "stdin", err_stdin),
                 patch("modules.asr.atomic.recognize_segment_payload", side_effect=ASRError("ASR 失败")),

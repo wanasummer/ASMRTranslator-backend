@@ -6,9 +6,9 @@ import unittest
 import wave
 from unittest import mock
 
-from modules.audio_splitter import split_audio
+from modules.audio.splitter import split_audio
 from modules.tts.base import TTSAdapter
-from modules.tts_engine import generate_tts
+from modules.tts.batch_engine import generate_tts
 from modules.vtt_parser import VTTBlock
 
 
@@ -45,8 +45,8 @@ class AudioSplitterTest(unittest.TestCase):
                 target.writeframes(struct.pack("<1000h", *([10] * 250 + [100] * 250 + [20] * 500)))
             block = VTTBlock(42, 250, 500, "你好", speaker="角色", pink_start_ms=0,
                              pink_end_ms=750, tts_delay_ms=250, max_allowed_tts_ms=500)
-            with mock.patch("modules.audio_splitter.get_audio_duration", return_value=1), \
-                 mock.patch("modules.audio_splitter._normalize_audio", side_effect=shutil.copyfile):
+            with mock.patch("modules.audio.splitter.get_audio_duration", return_value=1), \
+                 mock.patch("modules.audio.splitter._normalize_audio", side_effect=shutil.copyfile):
                 segments = split_audio(path, [block], os.path.join(directory, "segments"))
             segment = segments[0]
             self.assertEqual(segment["speaker"], "角色")
@@ -58,7 +58,7 @@ class AudioSplitterTest(unittest.TestCase):
             with wave.open(segment["segment_file"], "rb") as source:
                 self.assertEqual(source.getnframes(), 750)
             _SegmentRefAdapter.references = []
-            with mock.patch("modules.tts_engine._get_adapter", return_value=_SegmentRefAdapter()):
+            with mock.patch("modules.tts.batch_engine._get_adapter", return_value=_SegmentRefAdapter()):
                 result = generate_tts(segments, os.path.join(directory, "tts"), backend="edge-tts")
             self.assertEqual(_SegmentRefAdapter.references, [segment["speech_file"]])
             self.assertEqual(result[0]["text"], "你好")
@@ -79,8 +79,8 @@ class AudioSplitterContractTest(unittest.TestCase):
             block = SimpleNamespace(index=42, start_ms=100, end_ms=400, pink_start_ms=0,
                 pink_end_ms=1000, tts_delay_ms=100, max_allowed_tts_ms=900, speaker="A",
                 text="中文", source_text="日本語", skip_tts=False)
-            with patch("modules.audio_splitter.get_audio_duration", return_value=1), \
-                 patch("modules.audio_splitter._normalize_audio", side_effect=shutil.copyfile):
+            with patch("modules.audio.splitter.get_audio_duration", return_value=1), \
+                 patch("modules.audio.splitter._normalize_audio", side_effect=shutil.copyfile):
                 result = split_audio(str(source), [block], str(Path(folder) / "slices"))
             segment = result[0]
             self.assertEqual(segment["segment_id"], "42")

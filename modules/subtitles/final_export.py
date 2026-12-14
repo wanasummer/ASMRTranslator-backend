@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Iterable, Optional, Protocol
 from ..storage import save_text
 
 if TYPE_CHECKING:
-    from ..audio_joiner import SegmentPlacement
+    from ..subtitle_timeline import SegmentPlacement
 
 
 class FinalSubtitleSource(Protocol):

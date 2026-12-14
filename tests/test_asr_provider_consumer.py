@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -149,7 +150,8 @@ class ASRProviderConsumerTests(unittest.IsolatedAsyncioTestCase):
             "config": {"asrApiKey": "fish-cli-key"},
             "plugins": [],
         })
-        with patch.object(sys, "argv", ["main.py", "--list-asr-providers"]), \
+        with patch.dict(os.environ), \
+             patch.object(sys, "argv", ["main.py", "--list-asr-providers"]), \
              patch.object(sys, "stdin", io.StringIO(payload)), \
              patch.object(sys.stdin, "isatty", return_value=False, create=True), \
              contextlib.redirect_stdout(stdout):

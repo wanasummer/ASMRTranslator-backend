@@ -7,12 +7,12 @@ import httpx
 from unittest import mock
 
 from modules.asr.models import ASRResult, ASRSegment, AudioChunk
-from modules.asr_engine import _transcribe_chunks
+from modules.asr.slice_engine import _transcribe_chunks
 from modules.error import ASRError, LLMError, PipelineError, TTSError
 from modules.llm import LLMConfig
 from modules.llm.factory import create_capabilities
 from modules.task_cache import SqliteResultCache
-from modules.tts_engine import generate_tts
+from modules.tts.batch_engine import generate_tts
 from modules.vtt_parser import VTTBlock
 
 
@@ -31,7 +31,7 @@ class SliceResumeTest(unittest.TestCase):
         async def release_slot(*args):
             await original_sleep(0)
         original_sleep = asyncio.sleep
-        with mock.patch("modules.asr_engine.asyncio.sleep", side_effect=release_slot):
+        with mock.patch("modules.asr.slice_engine.asyncio.sleep", side_effect=release_slot):
             result = asyncio.run(_transcribe_chunks(chunks, adapter, 1, lambda *args: None))
         self.assertEqual(adapter.calls, ["first", "later", "first"])
         self.assertEqual(len(result), 2)
@@ -93,7 +93,7 @@ class SliceResumeTest(unittest.TestCase):
         adapter = Adapter()
         segments = [{"index": i, "text": text} for i, text in enumerate(["ok", "bad", "later"])]
         with tempfile.TemporaryDirectory() as directory, mock.patch(
-                "modules.tts_engine._get_adapter", return_value=adapter):
+                "modules.tts.batch_engine._get_adapter", return_value=adapter):
             with self.assertRaises(PipelineError):
                 generate_tts(segments, directory, max_concurrent=1)
             self.assertEqual(adapter.calls, ["ok", "bad", "later"])

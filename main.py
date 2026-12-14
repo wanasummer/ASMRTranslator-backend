@@ -16,13 +16,13 @@ import json
 import argparse
 from pathlib import Path
 
-# Force UTF-8 stdout/stderr. The PyInstaller console bootloader reconfigures the
-# streams to the system ANSI codepage (GBK on Chinese Windows), which garbles
-# Chinese text when the Electron host decodes the output as UTF-8.
-for _stream in (sys.stdout, sys.stderr):
-    _reconfigure = getattr(_stream, "reconfigure", None)
-    if _reconfigure is not None:
-        _reconfigure(encoding="utf-8", errors="replace")
+def _configure_stdio_utf8() -> None:
+    """Force UTF-8 stdout/stderr when invoked as CLI."""
+    # The packaged bootloader may initialize streams with a legacy Windows ANSI codepage.
+    for _stream in (sys.stdout, sys.stderr):
+        _reconfigure = getattr(_stream, "reconfigure", None)
+        if _reconfigure is not None:
+            _reconfigure(encoding="utf-8", errors="replace")
 
 
 def _load_dotenv(env_path=None):
@@ -48,10 +48,7 @@ def _load_dotenv(env_path=None):
             os.environ.setdefault(key, value)
 
 
-# Load config before any other imports that may read environment variables
-_load_dotenv()
-
-# Ensure project root is in path
+# Ensure project root is in path (dotenv is loaded only on CLI execution in main())
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from modules.asr.factory import get_available_asr_backends
@@ -103,6 +100,8 @@ Examples:
                         help="Stateless subtitle LLM optimization/summarize/restructure stdin protocol")
     parser.add_argument("--recognize-segment", action="store_true",
                         help="Stateless single-segment ASR recognition stdin protocol")
+    parser.add_argument("--voice-admin", action="store_true",
+                        help="Stateless TTS voice catalog/lifecycle stdin protocol")
     parser.add_argument("vtt", nargs="?", help="Path to Chinese subtitle VTT file")
     parser.add_argument("--output", "-o", default=None,
                         help="Output directory (default: ./output/<filename>)")
@@ -313,10 +312,12 @@ Examples:
 
 
 def main():
+    _configure_stdio_utf8()
+    _load_dotenv()
     parser = build_parser()
     args = parser.parse_args()
 
-    if args.import_script or args.synthesize_segment or args.subtitle_llm or args.recognize_segment:
+    if args.import_script or args.synthesize_segment or args.subtitle_llm or args.recognize_segment or args.voice_admin:
         from contextlib import redirect_stdout
         try:
             payload = json.load(sys.stdin)
@@ -330,6 +331,9 @@ def main():
                 elif args.subtitle_llm:
                     from modules.subtitle_processing.atomic import run_subtitle_llm_payload
                     result = run_subtitle_llm_payload(payload)
+                elif args.voice_admin:
+                    from modules.tts.voice_admin import run_voice_admin_payload
+                    result = run_voice_admin_payload(payload)
                 else:
                     from modules.asr.atomic import recognize_segment_payload
                     result = recognize_segment_payload(payload)
@@ -345,7 +349,7 @@ def main():
         return
 
     if args.export_high_quality:
-        from modules.high_quality_export import render_high_quality, HighQualityExportError
+        from modules.audio.high_quality_export import render_high_quality, HighQualityExportError
         if not args.output:
             parser.error("高音质导出需要指定 --output 文件路径")
         try:
@@ -447,187 +451,10 @@ def main():
         print(json.dumps(providers, ensure_ascii=False, separators=(",", ":")), flush=True)
         sys.exit(0)
 
-    # Voice catalog mode: print JSON and exit (used by the Electron voice picker).
-    # Handled before input validation so it works without positional args.
-    if args.list_tts_voices:
-        from modules.tts import create_tts
-        adapter = create_tts(args.tts_backend, **(json.loads(args.tts_backend_kwargs) if args.tts_backend_kwargs else {}))
-        voices = [vars(v) for v in adapter.get_available_voices()]
-        print(json.dumps(voices, ensure_ascii=False))
-        sys.exit(0)
-
-    # MiniMax voice-design mode: generate a custom voice from a text description,
-    # save the trial audio, print {voice_id, trial_audio} and exit.
-    if args.design_voice:
-        import asyncio
-        from modules.tts import create_tts
-        if not args.design_prompt or not args.design_preview_text:
-            print("Error: --design-voice 需要 --design-prompt 和 --design-preview-text",
-                  file=sys.stderr)
-            sys.exit(1)
-        if args.output and os.path.isdir(args.output):
-            print(f"Error: --output 指向了目录，应为文件路径: {args.output}",
-                  file=sys.stderr)
-            sys.exit(1)
-        try:
-            kwargs = json.loads(args.tts_backend_kwargs) if args.tts_backend_kwargs else {}
-            adapter = create_tts("minimax-tts", **kwargs)
-        except Exception as e:
-            print(f"Error: 无效的 --tts-backend-kwargs: {e}", file=sys.stderr)
-            sys.exit(1)
-        if args.output:
-            trial = os.path.abspath(args.output)
-        else:
-            trial = os.path.join(os.getcwd(), "minimax_trial.mp3")
-        try:
-            voice_id = asyncio.run(adapter.design_voice(
-                args.design_prompt, args.design_preview_text, trial,
-                voice_id=args.design_voice_id or None))
-        except Exception as e:
-            print(f"Error: {e}", file=sys.stderr)
-            sys.exit(1)
-        print(json.dumps({"voice_id": voice_id, "trial_audio": trial},
-                         ensure_ascii=False))
-        sys.exit(0)
-
-    # MiniMax voice-clone mode: upload the sample audio, clone the voice,
-    # download the demo audio, print {voice_id, demo_audio} and exit.
-    if args.clone_voice:
-        import asyncio
-        from modules.tts import create_tts
-        if not args.clone_file or not os.path.exists(args.clone_file):
-            print("Error: --clone-voice 需要有效的 --clone-file 音频路径")
-            sys.exit(1)
-        kwargs = json.loads(args.tts_backend_kwargs) if args.tts_backend_kwargs else {}
-        adapter = create_tts("minimax-tts", **kwargs)
-        if args.output:
-            demo = os.path.abspath(args.output)
-        else:
-            demo = os.path.join(os.getcwd(), "minimax_clone_demo.mp3")
-        try:
-            async def _run():
-                if bool(args.clone_prompt_file) != bool(args.clone_prompt_text):
-                    raise ValueError("增强示例音频和对应文本必须同时提供")
-                file_id = await adapter.upload_voice_file(
-                    os.path.abspath(args.clone_file), purpose="voice_clone")
-                prompt_audio_id = None
-                if args.clone_prompt_file:
-                    if not os.path.exists(args.clone_prompt_file):
-                        raise ValueError("增强示例音频不存在")
-                    prompt_audio_id = await adapter.upload_voice_file(
-                        os.path.abspath(args.clone_prompt_file),
-                        purpose="prompt_audio")
-                voice_id = await adapter.clone_voice(
-                    file_id, voice_id=args.clone_voice_id or None,
-                    text=args.clone_text or None,
-                    model=kwargs.get("model"),
-                    prompt_audio_id=prompt_audio_id,
-                    prompt_text=args.clone_prompt_text or None,
-                    text_validation=args.clone_text_validation or None,
-                    accuracy=args.clone_accuracy,
-                    need_noise_reduction=args.clone_noise_reduction,
-                    need_volume_normalization=args.clone_volume_normalization,
-                    output_path=demo if args.clone_text else None)
-                return voice_id
-            voice_id = asyncio.run(_run())
-        except Exception as e:
-            print(f"Error: {e}")
-            sys.exit(1)
-        print(json.dumps({"voice_id": voice_id,
-                          "demo_audio": demo if args.clone_text else ""},
-                         ensure_ascii=False))
-        sys.exit(0)
-
-    # MiniMax voice-management modes: list the user's own voices / delete one.
-    if args.list_voices:
-        import asyncio
-        from modules.tts import create_tts
-        kwargs = json.loads(args.tts_backend_kwargs) if args.tts_backend_kwargs else {}
-        adapter = create_tts("minimax-tts", **kwargs)
-        try:
-            voices = asyncio.run(adapter.get_voices())
-        except Exception as e:
-            print(f"Error: {e}")
-            sys.exit(1)
-        print(json.dumps({"voices": voices}, ensure_ascii=False))
-        sys.exit(0)
-
-    if args.delete_voice:
-        import asyncio
-        from modules.tts import create_tts
-        vtype = getattr(args, "delete_voice_type", "") or "voice_cloning"
-        kwargs = json.loads(args.tts_backend_kwargs) if args.tts_backend_kwargs else {}
-        adapter = create_tts("minimax-tts", **kwargs)
-        try:
-            asyncio.run(adapter.delete_voice(args.delete_voice, vtype))
-        except Exception as e:
-            print(f"Error: {e}")
-            sys.exit(1)
-        print(json.dumps({"ok": True}, ensure_ascii=False))
-        sys.exit(0)
-
-    if args.list_fish_voices or args.delete_fish_voice:
-        import asyncio
-        from modules.tts import create_tts
-        try:
-            kwargs = json.loads(args.tts_backend_kwargs) if args.tts_backend_kwargs else {}
-            adapter = create_tts("fish-audio", **kwargs)
-            if args.delete_fish_voice:
-                asyncio.run(adapter.delete_voice(args.delete_fish_voice))
-                result = {"ok": True}
-            else:
-                result = {"voices": asyncio.run(adapter.get_voices())}
-        except Exception as e:
-            print(f"Error: {e}", file=sys.stderr)
-            sys.exit(1)
-        print(json.dumps(result, ensure_ascii=False))
-        sys.exit(0)
-
-    if args.design_fish_voice or args.clone_fish_voice:
-        import asyncio
-        from modules.tts import create_tts
-        try:
-            kwargs = json.loads(args.tts_backend_kwargs) if args.tts_backend_kwargs else {}
-            adapter = create_tts("fish-audio", **kwargs)
-            if not args.fish_voice_title.strip():
-                raise ValueError("请输入音色名称")
-            if args.design_fish_voice:
-                if not args.fish_design_instruction.strip():
-                    raise ValueError("请输入音色描述")
-                preview = os.path.abspath(args.output or "fish_voice_design.wav")
-
-                async def _design_and_create():
-                    await adapter.design_voice(
-                        args.fish_design_instruction,
-                        args.fish_preview_text,
-                        preview,
-                        language=args.fish_language,
-                    )
-                    model = await adapter.create_voice(
-                        args.fish_voice_title,
-                        [preview],
-                        description=args.fish_voice_description or args.fish_design_instruction,
-                        texts=[args.fish_preview_text] if args.fish_preview_text else None,
-                    )
-                    return model
-
-                model = asyncio.run(_design_and_create())
-                result = {**model, "trial_audio": preview}
-            else:
-                if not args.fish_clone_file or not os.path.isfile(args.fish_clone_file):
-                    raise ValueError("请选择有效的参考音频")
-                model = asyncio.run(adapter.create_voice(
-                    args.fish_voice_title,
-                    [os.path.abspath(args.fish_clone_file)],
-                    description=args.fish_voice_description,
-                    texts=[args.fish_preview_text] if args.fish_preview_text else None,
-                ))
-                result = model
-        except Exception as e:
-            print(f"Error: {e}", file=sys.stderr)
-            sys.exit(1)
-        print(json.dumps(result, ensure_ascii=False))
-        sys.exit(0)
+    from modules.tts.voice_admin import try_dispatch_voice_cli
+    voice_exit = try_dispatch_voice_cli(args)
+    if voice_exit is not None:
+        sys.exit(voice_exit)
 
     # Validate inputs. The subtitle (vtt) is optional — without it the ASR engine
     # generates subtitles from the audio (requires --asr-kwargs).

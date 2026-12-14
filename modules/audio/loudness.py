@@ -16,17 +16,13 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .audio_splitter import ensure_ffmpeg_on_path
+import numpy as np
+
+from ..ffmpeg import ensure_ffmpeg_on_path
 
 ensure_ffmpeg_on_path()
 
 from pydub import AudioSegment
-
-try:
-    import audioop as _audioop
-except ImportError:
-    # audioop is deprecated and removed in Python 3.13+; fall back to pure Python
-    _audioop = None
 
 # Full-scale amplitude reference per pydub sample width (bytes)
 _FULL_SCALE = {1: 128.0, 2: 32768.0, 4: 2147483648.0}
@@ -38,24 +34,59 @@ _FULL_SCALE = {1: 128.0, 2: 32768.0, 4: 2147483648.0}
 _WAV_PARAMS = ["-acodec", "pcm_s16le", "-ar", "24000", "-ac", "1"]
 
 
-def _rms(chunk, width):
-    """RMS of one sample window. `chunk` is an array.array slice of ints."""
-    if _audioop is not None:
-        return _audioop.rms(chunk, width)
-    n = len(chunk)
+def gated_rms_db(
+    audio,
+    *,
+    window_ms: int = 20,
+    mono: bool = False,
+    rel_gate_db: float = 40.0,
+    floor_db: float = -60.0,
+) -> float | None:
+    """Shared gated windowed-RMS dBFS measurement across loudness and timeline render."""
+    try:
+        target = audio.set_channels(1) if mono else audio
+        width = int(target.sample_width)
+        channels = int(target.channels)
+        frame_rate = int(target.frame_rate)
+        raw_samples = target.get_array_of_samples()
+    except Exception:
+        return None
+
+    full_scale = _FULL_SCALE.get(width) if mono else float(1 << (width * 8 - 1))
+    if full_scale is None or frame_rate <= 0 or channels <= 0:
+        return None
+    samples = np.asarray(raw_samples, dtype=np.float64)
+    n = samples.size
     if n == 0:
-        return 0.0
-    s = 0.0
-    for v in chunk:
-        s += v * v
-    return math.sqrt(s / n)
+        return None
 
+    win = max(1, int(frame_rate * window_ms / 1000)) * (1 if mono else channels)
+    normalized = samples / full_scale
+    full = n // win
+    energies_list: list[np.ndarray] = []
+    if full > 0:
+        blocks = normalized[: full * win].reshape(full, win)
+        energies_list.append(np.mean(blocks * blocks, axis=1))
+    rem = n % win
+    if rem > 0:
+        tail = normalized[full * win :]
+        energies_list.append(np.array([float(np.mean(tail * tail))], dtype=np.float64))
+    energies = np.concatenate(energies_list) if len(energies_list) > 1 else energies_list[0]
 
-def _peak(chunk, width):
-    """Peak absolute sample value of one chunk (full-scale units)."""
-    if _audioop is not None:
-        return _audioop.max(chunk, width)
-    return max((abs(v) for v in chunk), default=0)
+    positive = energies[energies > 0.0]
+    if positive.size == 0:
+        return None
+
+    rel_factor = 10.0 ** (-rel_gate_db / 10.0)
+    floor_energy = 10.0 ** (floor_db / 10.0)
+    gate = max(float(positive.max()) * rel_factor, floor_energy)
+    kept = positive[positive >= gate]
+    if kept.size == 0:
+        kept = positive
+    mean_energy = float(kept.mean())
+    if mean_energy <= 0.0:
+        return None
+    return 10.0 * math.log10(mean_energy)
 
 
 def loudness_db(audio, window_ms=20, rel_gate_db=40.0, floor_db=-60.0):
@@ -67,38 +98,13 @@ def loudness_db(audio, window_ms=20, rel_gate_db=40.0, floor_db=-60.0):
     excluded. If no window passes, falls back to all windows. Returns None only
     for pure digital silence (all-zero samples) or unreadable audio.
     """
-    try:
-        audio = audio.set_channels(1)
-        samples = audio.get_array_of_samples()
-        width = audio.sample_width
-    except Exception:
-        return None
-    full_scale = _FULL_SCALE.get(width)
-    if full_scale is None:
-        return None
-    n = len(samples)
-    if n == 0:
-        return None
-
-    win = max(1, int(audio.frame_rate * window_ms / 1000))
-    rms_vals = []
-    for start in range(0, n, win):
-        r = _rms(samples[start:start + win], width)
-        if r > 0:
-            rms_vals.append(r)
-    if not rms_vals:
-        return None
-
-    dbs = [20.0 * math.log10(r / full_scale) for r in rms_vals]
-    gate = max(max(dbs) - rel_gate_db, floor_db)
-    kept = [r for r, db in zip(rms_vals, dbs) if db >= gate]
-    if not kept:
-        kept = rms_vals
-
-    rms_lin = math.sqrt(sum(r * r for r in kept) / len(kept))
-    if rms_lin <= 0:
-        return None
-    return 20.0 * math.log10(rms_lin / full_scale)
+    return gated_rms_db(
+        audio,
+        window_ms=window_ms,
+        mono=True,
+        rel_gate_db=rel_gate_db,
+        floor_db=floor_db,
+    )
 
 
 def _peak_db(audio):
@@ -107,11 +113,11 @@ def _peak_db(audio):
     if full_scale is None:
         return None
     try:
-        samples = audio.set_channels(1).get_array_of_samples()
+        samples = np.asarray(audio.set_channels(1).get_array_of_samples())
     except Exception:
         return None
-    p = _peak(samples, audio.sample_width)
-    return 20.0 * math.log10(max(p, 1) / full_scale)
+    peak = int(np.max(np.abs(samples))) if samples.size else 0
+    return 20.0 * math.log10(max(peak, 1) / full_scale)
 
 
 def compute_gain_db(orig_db, tts_db, tts_volume, match_clamp_db=20.0,

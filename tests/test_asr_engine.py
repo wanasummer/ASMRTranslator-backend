@@ -1,6 +1,6 @@
 from io import StringIO
 from modules.storage import read_text, read_json, contains, address
-"""Tests for modules.asr_engine (transcribe_slices orchestration).
+"""Tests for modules.asr.slice_engine (transcribe_slices orchestration).
 
 Run from the project root:  python -m unittest tests.test_asr_engine
 Fully offline — create_asr and extract_ranges are stubbed; no
@@ -23,7 +23,7 @@ from modules.asr import ASRError
 from modules.error import PipelineError
 from modules.asr.models import ASRSegment, ASRResult, AudioChunk
 from modules.asr.no_speech import ASRNoSpeechError
-from modules.asr_engine import transcribe_slices
+from modules.asr.slice_engine import transcribe_slices
 from modules.vad import SpeechRegion
 from modules.vtt_parser import VTTBlock
 
@@ -109,7 +109,7 @@ class TranscribeSlicesTest(unittest.TestCase):
 
     def test_qwen_workspace_id_reaches_the_slice_adapter(self):
         adapter = _FakeAdapter()
-        with mock.patch("modules.asr_engine.create_asr", return_value=adapter) as factory, \
+        with mock.patch("modules.asr.slice_engine.create_asr", return_value=adapter) as factory, \
              tempfile.TemporaryDirectory() as directory:
             blocks = transcribe_slices(
                 "audio.mp3",
@@ -132,8 +132,8 @@ class TranscribeSlicesTest(unittest.TestCase):
         from modules.vad import optimize_asmr_segments
         slices = optimize_asmr_segments([SpeechRegion(10, 15)])
         adapter = _FakeAdapter(default=ASRResult("こんにちは", 5.8, "ja", [ASRSegment("こんにちは", .4, 5.4)]))
-        with mock.patch("modules.asr_engine.create_asr", return_value=adapter), \
-             mock.patch("modules.asr_engine.extract_ranges", return_value=[_chunk(0, 9.6, 15.4, 'padded.wav')]) as extract, \
+        with mock.patch("modules.asr.slice_engine.create_asr", return_value=adapter), \
+             mock.patch("modules.asr.slice_engine.extract_ranges", return_value=[_chunk(0, 9.6, 15.4, 'padded.wav')]) as extract, \
              tempfile.TemporaryDirectory() as directory:
             blocks = transcribe_slices('audio.wav', slices=slices, output_dir=directory)
         self.assertEqual(extract.call_args.args[1], [(9.6, 15.4)])
@@ -142,7 +142,7 @@ class TranscribeSlicesTest(unittest.TestCase):
 
     def test_padding_overlap_does_not_shift_next_speech_start(self):
         from modules.vad import optimize_asmr_segments
-        from modules.asr_engine import _group_sentences_into_slices
+        from modules.asr.slice_engine import _group_sentences_into_slices
         # Keep two slices explicitly so this tests padding, not merge policy.
         slices = optimize_asmr_segments(
             [SpeechRegion(0, 5), SpeechRegion(5.2, 10.2)], target_max_sec=5.0,
@@ -153,7 +153,7 @@ class TranscribeSlicesTest(unittest.TestCase):
 
     def test_long_windows_remove_context_before_resolving_overlap(self):
         from modules.vad import optimize_asmr_segments
-        from modules.asr_engine import _collapse_overlapping_slices
+        from modules.asr.slice_engine import _collapse_overlapping_slices
         slices = optimize_asmr_segments([SpeechRegion(0, 40)])
         collapsed = _collapse_overlapping_slices(slices)
         self.assertEqual([(r.start, r.end) for r in collapsed], [(0, 20), (20, 39), (39, 40)])
@@ -162,7 +162,7 @@ class TranscribeSlicesTest(unittest.TestCase):
     def test_beta_uses_same_unpadded_asr_output(self):
         from dataclasses import replace
         from modules.vad.analysis import analyze_regions
-        from modules.asr_engine import _group_sentences_into_slices
+        from modules.asr.slice_engine import _group_sentences_into_slices
         slices, analysis = analyze_regions([SpeechRegion(10, 15)], {})
         slices = [replace(slices[0], asr_slice=analysis.slices[0])]
         blocks = _group_sentences_into_slices([ASRSegment('日本語', 10, 15)], slices)
@@ -175,9 +175,9 @@ class TranscribeSlicesTest(unittest.TestCase):
             tmp = tempfile.TemporaryDirectory()
             self.addCleanup(tmp.cleanup)
             outdir = tmp.name
-        with mock.patch("modules.asr_engine.create_asr", return_value=adapter), \
-             mock.patch("modules.asr_engine.extract_ranges", return_value=chunks), \
-             mock.patch("modules.asr_engine.print_progress", return_value=None):
+        with mock.patch("modules.asr.slice_engine.create_asr", return_value=adapter), \
+             mock.patch("modules.asr.slice_engine.extract_ranges", return_value=chunks), \
+             mock.patch("modules.asr.slice_engine.print_progress", return_value=None):
             blocks = transcribe_slices(
                 "audio.mp3", "fish-asr", asr_kwargs or {},
                 outdir, slices, max_workers=2, **extra
@@ -339,7 +339,7 @@ class TranscribeSlicesTest(unittest.TestCase):
         # retry (with the semaphore released) must exhaust and then succeed.
         adapter = _Flaky429Adapter(fails=2)
         chunks = [_chunk(0, 0.0, 15.0, "c0.wav")]
-        with mock.patch("modules.asr_engine.asyncio.sleep", side_effect=self._noop_sleep):
+        with mock.patch("modules.asr.slice_engine.asyncio.sleep", side_effect=self._noop_sleep):
             blocks = self._run([SpeechRegion(0.0, 15.0)], chunks, adapter, {"api_key": "k"})
         self.assertEqual(adapter.calls, 3)
         self.assertEqual(len(blocks), 1)
@@ -349,7 +349,7 @@ class TranscribeSlicesTest(unittest.TestCase):
     def test_429_exhausted_fails_fast(self):
         adapter = _Flaky429Adapter(fails=10)
         chunks = [_chunk(0, 0.0, 15.0, "c0.wav")]
-        with mock.patch("modules.asr_engine.asyncio.sleep", side_effect=self._noop_sleep):
+        with mock.patch("modules.asr.slice_engine.asyncio.sleep", side_effect=self._noop_sleep):
             with self.assertRaises(PipelineError):
                 self._run([SpeechRegion(0.0, 15.0)], chunks, adapter, {"api_key": "k"})
         self.assertEqual(adapter.calls, 3)  # initial + 2 extra tries
@@ -363,10 +363,10 @@ class TranscribeSlicesTest(unittest.TestCase):
         })
         slices = [SpeechRegion(0.0, 6.0), SpeechRegion(10.0, 15.0)]
         chunks = [_chunk(0, 0.0, 6.0, "c0.wav"), _chunk(1, 10.0, 15.0, "c1.wav")]
-        with mock.patch("modules.asr_engine.extract_ranges",
+        with mock.patch("modules.asr.slice_engine.extract_ranges",
                         return_value=chunks) as er, \
-             mock.patch("modules.asr_engine.create_asr", return_value=adapter), \
-             mock.patch("modules.asr_engine.print_progress", return_value=None):
+             mock.patch("modules.asr.slice_engine.create_asr", return_value=adapter), \
+             mock.patch("modules.asr.slice_engine.print_progress", return_value=None):
             blocks = transcribe_slices(
                 "audio.mp3", "fish-asr", {"api_key": "k"}, "out",
                 slices, max_workers=2,

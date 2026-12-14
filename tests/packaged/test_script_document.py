@@ -35,8 +35,21 @@ class PackagedScriptTests(PackagedSidecarTestCase):
             }
 
         def chat(req):
-            if "台本候选" in json.loads(req.body)["messages"][-1]["content"]:
-                return 200, {}, {"choices": [{"message": {"content": '{"line":1}'}}]}
+            usr = json.loads(req.body)["messages"][-1]["content"]
+            if usr.startswith("{"):
+                payload = json.loads(usr)
+                if isinstance(payload, dict) and "scriptCandidates" in payload and "items" in payload:
+                    return 200, {}, {"choices": [{"message": {"content": json.dumps({
+                        "items": [
+                            {
+                                "index": item["index"],
+                                "action": "keep",
+                                "sentences": ["前辈，一起回家吧。"],
+                                "scriptLine": 1,
+                            }
+                            for item in payload["items"]
+                        ]
+                    }, ensure_ascii=False)}}]}
             return self.stub._default_route(req)
 
         self.stub.add_route("POST", "/transcribe", moss)

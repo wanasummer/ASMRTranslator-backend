@@ -1,4 +1,4 @@
-"""Tests for modules.audio_loudness (per-segment loudness alignment).
+"""Tests for modules.audio.loudness (per-segment loudness alignment).
 
 Run from the project root:  python -m unittest discover -s tests
 Zero new dependencies — synthetic WAVs are written with the stdlib `wave`
@@ -18,7 +18,7 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from modules.audio_loudness import (
+from modules.audio.loudness import (
     _cache_fresh,
     _original_core,
     align_tts_to_original,

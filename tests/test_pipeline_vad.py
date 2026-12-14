@@ -16,9 +16,8 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 from modules.asr import ASRError
-from modules.pipeline import _run_vad_stage
 from modules.vad import SpeechRegion
-from modules.vad.stage import run_analysis_stage
+from modules.vad.stage import run_analysis_stage, run_vad_stage
 
 # The vad config as assembled by run_pipeline from its vad_* parameters.
 _VAD_CFG = {
@@ -56,14 +55,14 @@ def _run(regions=None, available=True, optimize_result=None, vad_cfg=None):
     slices = optimize_result if optimize_result is not None else raw
     cfg = vad_cfg if vad_cfg is not None else _VAD_CFG
     tmp = tempfile.TemporaryDirectory()
-    with mock.patch("modules.vad.create_vad",
+    with mock.patch("modules.vad.stage.create_vad",
                     return_value=_FakeVAD(raw, available=available)), \
-         mock.patch("modules.vad.optimize_asmr_segments",
+         mock.patch("modules.vad.stage.optimize_asmr_segments",
                     return_value=slices) as opt, \
-         mock.patch("modules.pipeline.get_audio_duration", return_value=30.0), \
-         mock.patch("modules.pipeline.write_vad_output") as wvo, \
-         mock.patch("modules.pipeline.print_progress", return_value=None):
-        out = _run_vad_stage("audio.wav", cfg, tmp.name)
+         mock.patch("modules.vad.stage.get_audio_duration", return_value=30.0), \
+         mock.patch("modules.vad.stage.write_vad_output") as wvo, \
+         mock.patch("modules.vad.stage.print_progress", return_value=None):
+        out = run_vad_stage("audio.wav", cfg, tmp.name)
     tmp.cleanup()
     return out, tmp.name, raw, slices, opt, wvo
 
@@ -71,10 +70,10 @@ def _run(regions=None, available=True, optimize_result=None, vad_cfg=None):
 class RunVadStageTest(unittest.TestCase):
     def test_unavailable_aborts(self):
         # VAD unavailable/disabled → the no-subtitle path errors out (报错终止).
-        with mock.patch("modules.vad.create_vad",
+        with mock.patch("modules.vad.stage.create_vad",
                         return_value=_FakeVAD(available=False)):
             with self.assertRaises(ASRError):
-                _run_vad_stage("audio.wav", _VAD_CFG, "out")
+                run_vad_stage("audio.wav", _VAD_CFG, "out")
 
     def test_returns_optimized_slices(self):
         raw = [SpeechRegion(0.0, 6.0), SpeechRegion(10.0, 15.0)]

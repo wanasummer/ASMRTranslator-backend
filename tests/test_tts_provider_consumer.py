@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sys
 import unittest
 from unittest.mock import patch
@@ -92,7 +93,8 @@ class TTSProviderConsumerTests(unittest.TestCase):
             "config": {"minimaxApiKey": "mm-key"},
             "plugins": [],
         })
-        with patch.object(sys, "argv", ["main.py", "--list-tts-providers"]), \
+        with patch.dict(os.environ), \
+             patch.object(sys, "argv", ["main.py", "--list-tts-providers"]), \
              patch.object(sys, "stdin", io.StringIO(payload)), \
              patch.object(sys.stdin, "isatty", return_value=False, create=True), \
              contextlib.redirect_stdout(stdout):

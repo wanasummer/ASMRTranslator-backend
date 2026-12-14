@@ -10,11 +10,11 @@ import os
 import tempfile
 from typing import Optional
 
-from .tts import create_tts, EdgeTTSAdapter, TTSAdapter
-from .tts.consumer import get_default_voice_map, prepare_text_for_adapter
-from .tts.models import TTSSegmentContext
-from .storage import move_document
-from .task_cache import SqliteResultCache, cache_key, file_digest, public_settings
+from . import create_tts, EdgeTTSAdapter, TTSAdapter
+from .consumer import get_default_voice_map, prepare_text_for_adapter
+from .models import TTSSegmentContext
+from ..storage import move_document
+from ..task_cache import SqliteResultCache, cache_key, file_digest, public_settings
 
 
 # Lazy-init adapter shared across calls (edge-tts default). Keyed on the resolved
@@ -97,7 +97,7 @@ async def _generate_one(
         try:
             adapter = adapter.for_segment(TTSSegmentContext.from_segment(seg))
         except Exception as error:
-            from .error import TtsError, descriptor
+            from ..error import TtsError, descriptor
             raise TtsError(
                 descriptor("TTS_SEGMENT_FAILED", segment=idx + 1),
                 detail=str(error), cause=error,
@@ -107,7 +107,7 @@ async def _generate_one(
         try:
             adapter = adapter.bind_segment(seg)
         except Exception as error:
-            from .error import TtsError, descriptor
+            from ..error import TtsError, descriptor
             raise TtsError(descriptor("TTS_SEGMENT_FAILED", segment=idx + 1),
                 detail=str(error), cause=error,
                 context={"segment": idx + 1, "backend": adapter.name}) from error
@@ -145,14 +145,14 @@ async def _generate_one(
                 pending = os.path.join(temporary, tts_filename)
                 await adapter.synthesize(text, voice, pending, rate=rate, pitch=pitch)
                 if not os.path.isfile(pending) or os.path.getsize(pending) <= 0:
-                    from .error import TtsError, descriptor
+                    from ..error import TtsError, descriptor
                     raise TtsError(descriptor("TTS_OUTPUT_INVALID"))
                 os.replace(pending, tts_path)
                 move_document(pending + ".boundaries.json", tts_path + ".boundaries.json")
             cache.save(key, {"path": tts_path, "sha256": file_digest(tts_path),
                              "segment_inputs": segment_inputs})
         except Exception as error:
-            from .error import PipelineError, TtsError, descriptor
+            from ..error import PipelineError, TtsError, descriptor
             mapped = (error.descriptor if isinstance(error, PipelineError)
                       and error.descriptor.code != "TTS_SEGMENT_FAILED"
                       else descriptor("TTS_SEGMENT_FAILED", segment=idx + 1))
@@ -164,7 +164,7 @@ async def _generate_one(
             cache.fail(key, mapped_error)
             raise mapped_error from error
         if not os.path.isfile(tts_path) or os.path.getsize(tts_path) <= 0:
-            from .error import TtsError, descriptor
+            from ..error import TtsError, descriptor
             raise TtsError(
                 descriptor("TTS_OUTPUT_INVALID"),
                 detail=f"segment {idx + 1} produced an empty output",
@@ -235,7 +235,7 @@ def generate_tts(
         # Results are mutated in-place in seg dicts
         if failures:
             error = failures[0]
-            from .error import PipelineError, TtsError, descriptor
+            from ..error import PipelineError, TtsError, descriptor
             raise TtsError(
                 error.descriptor if isinstance(error, PipelineError)
                 else descriptor("TTS_SEGMENT_FAILED", segment=1),

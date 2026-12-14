@@ -338,7 +338,6 @@ class DetectStageTests(unittest.TestCase):
         self.assertEqual([block.text for block in result.blocks], [
             "今日は休みです。", "明日は仕事です。",
         ])
-        self.assertTrue(all(not block.cleaned_source_text for block in result.blocks))
         self.assertTrue(all(not block.translation_available for block in result.blocks))
         self.assertEqual(audit["summary"]["outputSentences"], 2)
         self.assertEqual(audit["slices"][0]["detection"]["method"], "mecab-unidic-lite")
@@ -398,7 +397,7 @@ class PipelineHandoffTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
             analysis = stack.enter_context(patch("modules.vad.stage.run_analysis_stage"))
-            legacy_vad = stack.enter_context(patch("modules.pipeline._run_vad_stage"))
+            legacy_vad = stack.enter_context(patch("modules.vad.stage.run_vad_stage"))
             stack.enter_context(patch("modules.asr.create_asr", return_value=adapter))
             stack.enter_context(patch("modules.detect.create_detect_stage", return_value=stage))
             stack.enter_context(patch(
@@ -475,7 +474,7 @@ class PipelineHandoffTests(unittest.TestCase):
             ))
             stack.enter_context(patch("modules.asr.create_asr", return_value=object()))
             stack.enter_context(patch(
-                "modules.asr_engine.transcribe_slices", return_value=[parent]
+                "modules.asr.slice_engine.transcribe_slices", return_value=[parent]
             ))
             stack.enter_context(patch(
                 "modules.subtitle_processing.create_subtitle_stage", side_effect=subtitle_stage_factory(translate)
@@ -483,8 +482,8 @@ class PipelineHandoffTests(unittest.TestCase):
             stack.enter_context(patch(
                 "modules.detect.create_detect_stage", return_value=fake_stage
             ))
-            stack.enter_context(patch("modules.pipeline.get_audio_duration", return_value=8))
-            stack.enter_context(patch("modules.pipeline.split_audio", side_effect=split))
+            stack.enter_context(patch("modules.audio.stage.get_audio_duration", return_value=8))
+            stack.enter_context(patch("modules.audio.stage.split_audio", side_effect=split))
             from modules.error import PipelineError
             with self.assertRaises(PipelineError):
                 run_pipeline(

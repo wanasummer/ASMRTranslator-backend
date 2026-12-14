@@ -243,7 +243,7 @@ class MossPipelineTests(unittest.TestCase):
             source.write_bytes(b"fixture")
             output = Path(directory) / "work"
             with patch("modules.asr.create_asr", return_value=MossASRAdapter(client=client)), \
-                    patch("modules.pipeline._run_vad_stage", return_value=[SpeechRegion(10, 14)]), \
+                    patch("modules.vad.stage.run_vad_stage", return_value=[SpeechRegion(10, 14)]), \
                     patch("modules.detect.create_detect_stage") as detect, \
                     patch("modules.subtitle_processing.create_subtitle_stage", side_effect=subtitle_stage_factory(translate)), \
                     redirect_stdout(StringIO()):

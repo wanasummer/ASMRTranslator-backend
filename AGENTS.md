@@ -37,7 +37,7 @@ This file governs the Python backend rooted at `main.py`, including `modules/`,
   pipelines, selected by the detect-stage factory. Qwen owns its configuration and
   word-timestamp sentence policy; FSMN owns speech atoms, mora estimates, and joint
   partitioning. Both consume `DetectStageInput` and return `DetectStageResult` to
-  the common cleanup/translation/export flow. Do not route Qwen through the FSMN
+  the common subtitle processing and export flow. Do not route Qwen through the FSMN
   aligner registry or pass FSMN sentence evidence into Qwen's partitioner.
 - Include the selected intermediate pipeline's effective settings and policy
   version in its cache identity when changing its behavior.
@@ -49,7 +49,7 @@ This file governs the Python backend rooted at `main.py`, including `modules/`,
   preserving outer timestamps, VAD lineage, overlapping speakers, and exact text.
   Punctuation owns candidate boundaries; Qwen word alignment supplies internal
   timestamps only when splitting is needed. Do not route MOSS through the Qwen
-  sentence pipeline, FSMN/MeCab, or generic Japanese cleanup. Alignment failure
+  sentence pipeline or FSMN/MeCab. Alignment failure
   explicitly retains the native block. Keep raw ASR and detected output separate
   in the project database and include effective MOSS policy in cache identity.
 
@@ -60,10 +60,26 @@ This file governs the Python backend rooted at `main.py`, including `modules/`,
   Capabilities consume typed text rows and an injected text-generation port;
   they must not import pipeline, audio, or subtitle domain modules. Subtitle
   timing and business orchestration belong in `modules/subtitle_processing/`.
-- Keep studio arrangement (draft state, subtitle optimization, TTS regeneration,
-  audio plan and renderer) in `modules/arrangement/`. Code outside the package
-  imports only from `modules.arrangement`; `editor.py` only dispatches sidecar
-  actions to the owning submodule.
+  Per-segment filtering, translation/polishing (driven by the caller's explicit
+  `translation_prompt`), and multi-engine ASR/script proofreading run through
+  unified LLM subtitle processing (`capSegmentOptimize`); do not reintroduce a
+  separate rule-based text cleaning layer or implicit TTS emotion-tag prompt
+  injection.
+- The desktop Rust runtime owns studio arrangement drafts, SQLite persistence,
+  edit orchestration, audio planning, and rendering. Keep Python sidecar operations
+  stateless for studio edits. Use `--recognize-segment` for ASR, `--subtitle-llm`
+  for subtitle operations, `--synthesize-segment` for TTS, and `--voice-admin`
+  for TTS voice catalog/lifecycle management. Pass inputs and
+  results through the JSON protocols implemented by `modules/asr/atomic.py`,
+  `modules/subtitle_processing/atomic.py`, `modules/tts/atomic.py`, and
+  `modules/tts/voice_admin.py`.
+- Keep leaf FFmpeg/FFprobe discovery and duration probing in stdlib-only
+  `modules/ffmpeg.py`.
+- Keep domain implementations consolidated in their owning packages:
+  `modules/asr/` (with `AsrStage` and `SlicedDocumentASRAdapter`), `modules/audio/`
+  (with typed contracts in `modules/audio/contracts.py` and `AudioDubbingStage`
+  mix strategies in `modules/audio/stage.py`), and `modules/tts/` (with stateless
+  voice administration routed through `modules/tts/voice_admin.py`).
 
 - Keep public contracts typed and explicit. Use dataclasses, TypedDicts, Protocols,
   or abstract base classes where they make boundaries clearer.
@@ -88,7 +104,7 @@ This file governs the Python backend rooted at `main.py`, including `modules/`,
   Do not introduce JSON/VTT/log sidecars, legacy-file fallbacks, or SQL in pipeline
   orchestration. Include the SQL resource explicitly in the Nuitka package.
 
-- Save raw inputs before transforming them. Save cleaned/optimized artifacts and
+- Save raw inputs before transforming them. Save optimized/transformed artifacts and
   structured audit documents in the same project database when a transformation
   can discard information.
 - Log counts, stage names, and artifact paths; never log secrets or credentials.
@@ -118,7 +134,7 @@ This file governs the Python backend rooted at `main.py`, including `modules/`,
 - Run targeted tests while iterating, then run the full backend suite before handoff:
 
   ```powershell
-  .\.venv\Scripts\python.exe -m unittest discover -s tests
+  uv run python -m unittest discover -s tests -p "test_*.py"
   ```
 
 - Also run `python -m py_compile` for new modules and `git diff --check`.

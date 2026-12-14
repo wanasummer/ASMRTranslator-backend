@@ -26,7 +26,7 @@ from modules.vad.engine import (
     _load_native_vad,
     create_vad,
 )
-from modules.pipeline import write_vad_output
+from modules.vad.artifacts import write_vad_output
 from modules.vad.models import SpeechRegion
 from modules.error import VADUnavailableError
 

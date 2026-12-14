@@ -15,7 +15,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from modules.pipeline import _format_vtt_timestamp, _write_optimized_subtitles
+from modules.subtitles.artifacts import _format_vtt_timestamp, write_optimized_subtitles as _write_optimized_subtitles
 from modules.vtt_parser import VTTBlock
 
 

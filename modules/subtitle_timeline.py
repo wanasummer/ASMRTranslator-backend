@@ -10,6 +10,15 @@ class SubtitleTimelineError(ValueError):
 
 
 @dataclass(frozen=True)
+class SegmentPlacement:
+    block_id: str
+    start_ms: int
+    end_ms: int
+    subtitle_start_ms: int
+    subtitle_end_ms: int
+
+
+@dataclass(frozen=True)
 class EndAdjustment:
     index: int
     end_ms: int

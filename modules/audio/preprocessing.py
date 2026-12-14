@@ -10,11 +10,11 @@ import os
 import subprocess
 import wave
 
-from .analysis_plugins import validate_endpoint
-from .audio_splitter import get_ffmpeg_path
-from .network import NetworkPolicy, sync_client
-from .storage import save_json
-from .task_cache import SqliteResultCache, cache_key, file_digest
+from ..analysis_plugins import validate_endpoint
+from ..ffmpeg import get_ffmpeg_path
+from ..network import NetworkPolicy, sync_client
+from ..storage import save_json
+from ..task_cache import SqliteResultCache, cache_key, file_digest
 
 
 class AudioPreparationError(RuntimeError):

@@ -18,7 +18,7 @@ from modules.detect.contracts import AlignmentRequest, DetectConfig, DetectStage
 from modules.detect.qwen_aligner import QwenForceAlignDetectStage, QwenForceAlignSentenceAligner
 from modules.detect.sentence_detectors import ConservativeJapaneseTokenizer, MecabJapaneseSentenceDetector
 from modules.detect.stage import DefaultDetectStage
-from modules.pipeline import _serialize_parsed_vtt_block
+from modules.asr.artifacts import serialize_subtitle_block as _serialize_parsed_vtt_block
 from modules.vad.contracts import AsrSlice
 from modules.vad.engine import create_vad
 from modules.vtt_parser import VTTBlock

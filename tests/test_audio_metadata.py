@@ -17,7 +17,7 @@ from mutagen.flac import Picture
 from mutagen.mp4 import MP4Cover
 from mutagen.wave import WAVE
 
-from modules.audio_metadata import (
+from modules.audio.metadata import (
     AudioMetadata, AudioMetadataError, MutagenMetadataReader,
     _convert_tags, write_audio_metadata,
 )
@@ -88,7 +88,7 @@ class AudioMetadataTests(unittest.TestCase):
         picture.type, picture.mime, picture.data = 3, "image/jpeg", b"jpeg bytes"
         audio = SimpleNamespace(tags={"ARTIST": ["甲", "乙"], "ALBUM": ["专辑"],
                                       "CUSTOM": ["值一", "值二"]}, pictures=[picture, picture])
-        with patch("modules.audio_metadata.mutagen.File", return_value=audio):
+        with patch("modules.audio.metadata.mutagen.File", return_value=audio):
             metadata = MutagenMetadataReader().read("source.flac")
         tags = id3.ID3(BytesIO(metadata.id3_bytes))
         self.assertEqual(tags["TPE1"].text, ["甲", "乙"])
@@ -146,7 +146,7 @@ class AudioMetadataTests(unittest.TestCase):
 
     def test_native_id3_reader_disables_frame_translation(self):
         audio = Mock(tags=self.source_tags())
-        with patch("modules.audio_metadata.mutagen.File", return_value=audio):
+        with patch("modules.audio.metadata.mutagen.File", return_value=audio):
             metadata = MutagenMetadataReader().read("source.mp3")
         self.assertEqual(metadata.picture_count, 2)
         audio.load.assert_called_once_with("source.mp3", translate=False)
@@ -171,13 +171,13 @@ class AudioMetadataTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "source.aac"
             path.write_bytes(snapshot(self.source_tags()).id3_bytes + b"aac payload")
-            with patch("modules.audio_metadata.mutagen.File", return_value=None):
+            with patch("modules.audio.metadata.mutagen.File", return_value=None):
                 metadata = MutagenMetadataReader().read(str(path))
             self.assertEqual(metadata.picture_count, 2)
             self.assertEqual(id3.ID3(BytesIO(metadata.id3_bytes))["TXXX:自定义字段"].text, ["甲", "乙"])
 
     def test_failures_are_domain_errors_and_do_not_replace_audio(self):
-        with patch("modules.audio_metadata.mutagen.File", side_effect=ValueError("broken")):
+        with patch("modules.audio.metadata.mutagen.File", side_effect=ValueError("broken")):
             with self.assertRaises(AudioMetadataError):
                 MutagenMetadataReader().read("broken.mp3")
         with tempfile.TemporaryDirectory() as directory:
@@ -201,7 +201,7 @@ class AudioMetadataTests(unittest.TestCase):
             def join(segments, output, **kwargs):
                 write_wave(output)
                 Path(output).with_suffix(".mp3").write_bytes(b"audio")
-                from modules.audio_joiner import JoinedAudio, SegmentPlacement
+                from modules.audio.joiner import JoinedAudio, SegmentPlacement
                 return JoinedAudio(output, (SegmentPlacement("0", 0, 1000, 0, 1000),))
 
             def record(*args):
@@ -217,21 +217,21 @@ class AudioMetadataTests(unittest.TestCase):
             builder.build.return_value = [segment]
             replacements = {
                 "modules.pipeline.parse_vtt": [VTTBlock(0, 0, 1000, "这是测试字幕内容")],
-                "modules.pipeline.get_audio_duration": 1,
-                "modules.pipeline.split_audio": [segment],
-                "modules.pipeline.generate_tts": [segment],
-                "modules.pipeline.build_tts_handler_chain": chain,
-                "modules.pipeline.align_tts_to_original": [segment],
-                "modules.pipeline.enforce_tts_budget": [segment],
-                "modules.pipeline.create_segment_builder": builder,
-                "modules.audio_metadata.create_metadata_reader": reader,
-                "modules.high_quality_export.write_export_recipe": "debug/high_quality_export.json",
+                "modules.audio.stage.get_audio_duration": 1,
+                "modules.audio.stage.split_audio": [segment],
+                "modules.audio.stage.generate_tts": [segment],
+                "modules.audio.stage.build_tts_handler_chain": chain,
+                "modules.audio.stage.align_tts_to_original": [segment],
+                "modules.audio.stage.enforce_tts_budget": [segment],
+                "modules.audio.stage.create_segment_builder": builder,
+                "modules.audio.metadata.create_metadata_reader": reader,
+                "modules.audio.high_quality_export.write_export_recipe": "debug/high_quality_export.json",
             }
             for target, value in replacements.items():
                 stack.enter_context(patch(target, return_value=value))
-            stack.enter_context(patch("modules.pipeline.join_audio", side_effect=join))
+            stack.enter_context(patch("modules.audio.stage.join_audio", side_effect=join))
             recorder = stack.enter_context(patch("modules.run_results.record_run", side_effect=record))
-            writer = stack.enter_context(patch("modules.audio_metadata.write_audio_metadata",
+            writer = stack.enter_context(patch("modules.audio.metadata.write_audio_metadata",
                                                wraps=write_audio_metadata))
             result = run_pipeline("source.mp3", "subtitles.vtt", output_dir)
             reader.read.assert_called_once_with("source.mp3")
@@ -257,7 +257,7 @@ class AudioMetadataTests(unittest.TestCase):
             def locked(source, target):
                 raise PermissionError(13, "拒绝访问。", str(source), 5, str(target))
 
-            with patch("modules.audio_metadata.Path.replace", autospec=True, side_effect=locked):
+            with patch("modules.audio.metadata.Path.replace", autospec=True, side_effect=locked):
                 with self.assertRaises(PipelineError) as error:
                     _required_stage("AUDIO_METADATA_FAILED", write_audio_metadata,
                                     metadata, (str(wav),), directory)

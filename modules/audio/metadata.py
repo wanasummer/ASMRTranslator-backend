@@ -23,8 +23,8 @@ from mutagen.flac import Picture
 from mutagen.mp4 import MP4Cover
 from mutagen.wave import WAVE
 
-from .audio_splitter import get_ffmpeg_path, get_ffprobe_path
-from .storage import save_bytes, save_json
+from ..ffmpeg import get_ffmpeg_path, get_ffprobe_path
+from ..storage import save_bytes, save_json
 
 
 class AudioMetadataError(Exception):
@@ -233,7 +233,7 @@ def write_audio_metadata(metadata: AudioMetadata, outputs: tuple[str, ...],
     Output audio bytes are copied, never decoded/re-encoded. Source snapshots
     also retain fields that a particular player may not display.
     """
-    from .storage import initialize_project
+    from ..storage import initialize_project
     initialize_project(audit_dir)
     try:
         raw_path = Path(audit_dir) / "source_metadata.id3"

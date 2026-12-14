@@ -20,7 +20,7 @@ import httpx
 
 from ..network import NetworkPolicy, async_client
 
-from ..audio_splitter import get_ffmpeg_path
+from ..ffmpeg import get_ffmpeg_path
 from ..error import TTSError
 from ..io import open_write
 from .base import TTSAdapter

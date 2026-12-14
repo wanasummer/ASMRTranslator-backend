@@ -8,11 +8,11 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from modules.high_quality_export import (
+from modules.audio.high_quality_export import (
     AudioProfile, HighQualityExportError, _append_pcm, load_recipe, probe_audio,
     render_high_quality, write_export_recipe, write_timeline_recipe,
 )
-from modules.mode_builders import create_segment_builder
+from modules.audio.mode_builders import create_segment_builder
 
 
 class RecipeTests(unittest.TestCase):
@@ -86,7 +86,7 @@ class NativeAudioTests(unittest.TestCase):
         self.assertEqual(AudioProfile(24000, 2, 16, "mp3", 130000).mp3_bitrate, 144000)
 
     def test_profile_uses_audio_stream_not_container_bitrate(self):
-        with patch("modules.high_quality_export._command", return_value=json.dumps({"streams": [{
+        with patch("modules.audio.high_quality_export._command", return_value=json.dumps({"streams": [{
             "sample_rate": "48000", "channels": 2, "codec_name": "mp3", "bit_rate": "320000"
         }]}).encode()):
             profile = probe_audio("original.mp3")
@@ -119,20 +119,20 @@ class NativeAudioTests(unittest.TestCase):
                     return np.zeros((4800, 2), dtype="<i4").tobytes()
                 target.write_bytes(b"encoded")
                 return b""
-            with (patch("modules.high_quality_export.load_recipe", return_value=(recipe, Path(directory))),
-                  patch("modules.high_quality_export.probe_audio", return_value=profile),
-                  patch("modules.high_quality_export._native_slices", return_value=[]),
-                  patch("modules.mode_builders.create_segment_builder", return_value=builder),
-                  patch("modules.high_quality_export._command", side_effect=command),
-                  patch("modules.audio_metadata.create_metadata_reader"),
-                  patch("modules.audio_metadata.write_audio_metadata")):
+            with (patch("modules.audio.high_quality_export.load_recipe", return_value=(recipe, Path(directory))),
+                  patch("modules.audio.high_quality_export.probe_audio", return_value=profile),
+                  patch("modules.audio.high_quality_export._native_slices", return_value=[]),
+                  patch("modules.audio.mode_builders.create_segment_builder", return_value=builder),
+                  patch("modules.audio.high_quality_export._command", side_effect=command),
+                  patch("modules.audio.metadata.create_metadata_reader"),
+                  patch("modules.audio.metadata.write_audio_metadata")):
                 render_high_quality("recipe.json", str(target))
             self.assertIn("320000", commands[-1])
             self.assertNotIn("192k", commands[-1])
             self.assertEqual(builder.wav_params, profile.wav_params)
 
     def test_timeline_recipe_rerenders_the_same_arrangement_plan_natively(self):
-        from modules.timeline_render import ArrangedClip, ArrangementPlan
+        from modules.audio.timeline_render import ArrangedClip, ArrangementPlan
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source, voice = root / "original.wav", root / "chunk_0/02_tts/voice_0000.wav"
@@ -151,12 +151,12 @@ class NativeAudioTests(unittest.TestCase):
                 commands.append(args)
                 target.write_bytes(b"encoded")
                 return b""
-            with (patch("modules.timeline_render.create_timeline_audio_adapter", return_value=adapter),
-                  patch("modules.high_quality_export.probe_audio",
+            with (patch("modules.audio.timeline_render.create_timeline_audio_adapter", return_value=adapter),
+                  patch("modules.audio.high_quality_export.probe_audio",
                         return_value=AudioProfile(44100, 2, 16, "pcm_s16le", 0)),
-                  patch("modules.high_quality_export._command", side_effect=command),
-                  patch("modules.audio_metadata.create_metadata_reader"),
-                  patch("modules.audio_metadata.write_audio_metadata")):
+                  patch("modules.audio.high_quality_export._command", side_effect=command),
+                  patch("modules.audio.metadata.create_metadata_reader"),
+                  patch("modules.audio.metadata.write_audio_metadata")):
                 render_high_quality(path, str(target))
             rendered = adapter.render.call_args.args[0]
             self.assertEqual(rendered.clips[0], ArrangedClip(7, 0, 2000, "你好", work / "chunk_0/02_tts/voice_0000.wav",
@@ -167,7 +167,7 @@ class NativeAudioTests(unittest.TestCase):
                 load_recipe(path)
 
     def test_dual_timeline_recipe_rerenders_dual_plan_with_original_slices(self):
-        from modules.timeline_render import ArrangedClip, ArrangementPlan
+        from modules.audio.timeline_render import ArrangedClip, ArrangementPlan
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / "original.wav"
@@ -210,12 +210,12 @@ class NativeAudioTests(unittest.TestCase):
                 target.write_bytes(b"encoded")
                 return b""
 
-            with (patch("modules.timeline_render.create_timeline_audio_adapter", factory),
-                  patch("modules.high_quality_export.probe_audio",
+            with (patch("modules.audio.timeline_render.create_timeline_audio_adapter", factory),
+                  patch("modules.audio.high_quality_export.probe_audio",
                         return_value=AudioProfile(44100, 2, 16, "pcm_s16le", 0)),
-                  patch("modules.high_quality_export._command", side_effect=command),
-                  patch("modules.audio_metadata.create_metadata_reader"),
-                  patch("modules.audio_metadata.write_audio_metadata")):
+                  patch("modules.audio.high_quality_export._command", side_effect=command),
+                  patch("modules.audio.metadata.create_metadata_reader"),
+                  patch("modules.audio.metadata.write_audio_metadata")):
                 render_high_quality(path, str(target))
             from dataclasses import replace as dc_replace
             factory.assert_called_once_with("dual")

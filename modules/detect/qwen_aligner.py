@@ -369,7 +369,6 @@ class QwenForceAlignDetectStage:
                     skip_tts=block.skip_tts,
                     asr_slice=sentence_slice,
                     source_text=aligned.text,
-                    cleaned_source_text="",
                     aligned_sentence=aligned,
                     translation_available=False,
                 ))

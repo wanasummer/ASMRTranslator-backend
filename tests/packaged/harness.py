@@ -250,6 +250,37 @@ class CleanRoomStubServer:
         reply = "前辈，今天我们一起回家吧，别想逃走哦。"
         if "只回复：好" in usr_msg:
             reply = "好"
+        elif usr_msg.startswith("{") and "【多引擎校对与边界规则（固定规则）】" in sys_msg:
+            try:
+                chunk_obj = json.loads(usr_msg)
+            except Exception:
+                chunk_obj = {}
+            chunk_items = chunk_obj.get("items") if isinstance(chunk_obj, dict) else None
+            script_candidates = chunk_obj.get("scriptCandidates") if isinstance(chunk_obj, dict) else None
+            first_script = (
+                int(next(iter(script_candidates)))
+                if isinstance(script_candidates, dict) and script_candidates
+                else None
+            )
+            out_items = []
+            for item in chunk_items or []:
+                if not isinstance(item, dict):
+                    continue
+                idx = int(item.get("index", 0))
+                sentence = (
+                    "前辈，今天我们一起回家吧，外面已经没人了哦。"
+                    if idx % 2 == 0
+                    else "您已经逃不掉了呢，乖乖留下来陪我聊天吧。"
+                )
+                entry: dict[str, Any] = {
+                    "index": idx,
+                    "action": "keep",
+                    "sentences": [sentence],
+                }
+                if first_script is not None:
+                    entry["scriptLine"] = first_script
+                out_items.append(entry)
+            reply = json.dumps({"items": out_items}, ensure_ascii=False)
         elif usr_msg.startswith("{") and "【单片段边界与内容归属（固定规则）】" in sys_msg:
             try:
                 seg_obj = json.loads(usr_msg)

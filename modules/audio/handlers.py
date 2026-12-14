@@ -28,11 +28,11 @@ import tempfile
 from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor
 
-from .phantom_engine import apply_phantom_dsp, get_ir_path
-from .tts_artifact import detect_tts_artifact
-from .tts_engine import get_tts_adapter, prepare_text_for_synthesis
-from .storage import move_document
-from .task_cache import SqliteResultCache, cache_key, file_digest, public_settings
+from .phantom import apply_phantom_dsp, get_ir_path
+from ..tts.artifact_check import detect_tts_artifact
+from ..tts.batch_engine import get_tts_adapter, prepare_text_for_synthesis
+from ..storage import move_document
+from ..task_cache import SqliteResultCache, cache_key, file_digest, public_settings
 
 
 class AudioHandler(ABC):
@@ -111,7 +111,7 @@ class TTSArtifactHandler(AudioHandler):
             # Sync synthesis runs in a fresh event loop per call. Keep each
             # segment's adapter local to its worker so async clients never
             # cross worker threads or closed event loops.
-            from .tts.models import TTSSegmentContext
+            from ..tts.models import TTSSegmentContext
             adapter = get_tts_adapter(self.backend, self.backend_kwargs)
             if callable(getattr(type(adapter), "for_segment", None)):
                 adapter = adapter.for_segment(TTSSegmentContext.from_segment(seg))

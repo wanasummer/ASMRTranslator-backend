@@ -14,8 +14,8 @@ Extending with a new mode:
 from abc import ABC, abstractmethod
 from typing import Optional, TypedDict
 
-from .audio_joiner import build_dual_segments, build_sync_segments
-from .phantom_engine import build_phantom_segments
+from .joiner import build_dual_segments, build_sync_segments
+from .phantom import build_phantom_segments
 
 
 class BuilderExportSettings(TypedDict, total=False):

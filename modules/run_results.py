@@ -4,7 +4,24 @@ from pathlib import Path
 import time
 from uuid import uuid4
 from .app_version import APP_VERSION
-from .storage import address, contains, encode_json, StorageError
+from .storage import address, contains, delete_document, encode_json, StorageError
+
+
+def clean_previous_run(output_dir: str) -> int:
+    """Invalidate published documents and audio, preserving content-addressed caches."""
+    for name in ("debug/_parsed_vtt.json", "llm_subtitles/final.vtt", "debug/high_quality_export.json"):
+        delete_document(Path(output_dir) / name)
+    tts_dir = Path(output_dir) / "chunk_0/02_tts"
+    target = address(tts_dir / "tts_tempo_")
+    for key in target.store.keys(target.scope, target.key):
+        target.store.delete(target.scope, key)
+    removed = 0
+    for path in [Path(output_dir) / "output.wav", Path(output_dir) / "output.mp3",
+                 *tts_dir.glob("voice_*.wav")]:
+        if path.is_file():
+            path.unlink()
+            removed += 1
+    return removed
 
 
 def record_run(output_dir: str, status: str, audio_path: str = '', asset_id: str = '', *,

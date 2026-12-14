@@ -1,4 +1,4 @@
-"""Tests for modules.pink_segments (pink-segment timeline model).
+"""Tests for modules.audio.pink_segments (pink-segment timeline model).
 
 Run from the project root:  python -m unittest tests.test_pink_segments
 Offline — pure geometry, no audio I/O.
@@ -12,7 +12,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from modules.pink_segments import (
+from modules.audio.pink_segments import (
     PinkSegment,
     attach_pink_geometry,
     calculate_pink_segments,

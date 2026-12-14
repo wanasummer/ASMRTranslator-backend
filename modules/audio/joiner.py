@@ -8,8 +8,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal, Optional, overload
 
-from .audio_splitter import ensure_ffmpeg_on_path, get_ffmpeg_path
-from .storage import save_json
+from ..ffmpeg import ensure_ffmpeg_on_path, get_ffmpeg_path
+from ..storage import save_json
+from ..subtitle_timeline import SegmentPlacement
 
 ensure_ffmpeg_on_path()
 
@@ -227,7 +228,7 @@ def build_dual_segments(
 ) -> list[dict]:
     """Build [original → gap → Chinese TTS] dual segments for retain_original mode.
 
-    TTS loudness is already aligned per-segment by modules.audio_loudness, so no
+    TTS loudness is already aligned per-segment by modules.audio.loudness, so no
     gain is applied here. Uses ThreadPoolExecutor to process segments in parallel.
     """
     os.makedirs(output_dir, exist_ok=True)
@@ -289,7 +290,7 @@ def build_sync_segments(
     sync_mode="follow_translation": Original is padded with silence to fit TTS duration,
                                     then TTS is mixed on top.
 
-    TTS loudness is already aligned per-segment by modules.audio_loudness, so no
+    TTS loudness is already aligned per-segment by modules.audio.loudness, so no
     gain is applied here. Note that the overlay SUMS orig + TTS, so a TTS matched
     to the original lands ~3 dB above the original in the mix.
     """
@@ -362,15 +363,6 @@ def build_sync_segments(
         list(pool.map(_build_one, segments))
 
     return segments
-
-
-@dataclass(frozen=True)
-class SegmentPlacement:
-    block_id: str
-    start_ms: int
-    end_ms: int
-    subtitle_start_ms: int
-    subtitle_end_ms: int
 
 
 @dataclass(frozen=True)

@@ -276,7 +276,7 @@ class MossDetectStage:
                         method, "high", "sentence",
                         block.start_ms, block.end_ms)
                     output.append(replace(block, index=len(output), start_ms=start, end_ms=end,
-                        text=text, source_text=text, cleaned_source_text="", aligned_sentence=aligned,
+                        text=text, source_text=text, aligned_sentence=aligned,
                         translation_available=False))
             records.append({"sourceBlockId": source_id, "outcome": outcome, "reason": reason,
                             "parts": parts, "spans": spans, "verification": verification})

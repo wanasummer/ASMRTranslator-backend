@@ -17,26 +17,60 @@ import threading
 import time
 from typing import Callable, Protocol, TypeVar
 from urllib.parse import quote, unquote
+import weakref
 
 GENERATED_DIRECTORY = "generated"
 DATABASE_NAME = "project.sqlite3"
 SCHEMA_VERSION = 1
 _DEFAULT_RETRY_DELAYS: tuple[float, ...] = (0.02, 0.05, 0.1, 0.2)
 _T = TypeVar("_T")
+
+
+class _PathLock:
+    """Weak-referenceable re-entrant lock bound to a single database path."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+
+    def __enter__(self):
+        self._lock.acquire()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self._lock.release()
+
+
 _DATABASE_LOCKS_GUARD = threading.Lock()
-_DATABASE_LOCKS: dict[str, threading.RLock] = {}
+_DATABASE_LOCKS: weakref.WeakValueDictionary[str, _PathLock] = weakref.WeakValueDictionary()
+_VALIDATED_DATABASES: dict[str, tuple[int, ...]] = {}
 
 
-def _database_lock(path: Path) -> threading.RLock:
-    """Return the in-process lock associated with a project database path."""
+def _database_key(path: Path) -> str:
     resolved = str(path.resolve())
-    key = resolved.lower() if os.name == "nt" else resolved
+    return resolved.lower() if os.name == "nt" else resolved
+
+
+def _database_lock(path: Path) -> _PathLock:
+    """Return the in-process lock associated with a project database path."""
+    key = _database_key(path)
     with _DATABASE_LOCKS_GUARD:
         lock = _DATABASE_LOCKS.get(key)
         if lock is None:
-            lock = threading.RLock()
+            lock = _PathLock()
             _DATABASE_LOCKS[key] = lock
         return lock
+
+
+def _db_file_identity(path: Path) -> tuple[int, ...] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    if st.st_size <= 0:
+        return None
+    if os.name == "nt":
+        return (st.st_dev, st.st_ino, st.st_ctime_ns)
+    return (st.st_dev, st.st_ino)
 
 
 def _is_transient_sqlite_error(error: sqlite3.Error) -> bool:
@@ -76,35 +110,48 @@ class SqliteProjectStore:
         self.path = self.root / DATABASE_NAME
         self._retry_delays = retry_delays
         self._sleep = sleep
+        self._managed_depth = 0
 
     @contextmanager
     def connect(self):
-        with _database_lock(self.path):
+        key = _database_key(self.path)
+        lock = _database_lock(self.path)
+        with lock:
             self.root.mkdir(parents=True, exist_ok=True)
             connection = None
             try:
                 connection = sqlite3.connect(self.path, timeout=15)
                 connection.execute("PRAGMA foreign_keys=ON")
                 connection.execute("PRAGMA synchronous=FULL")
-                mode_row = connection.execute("PRAGMA journal_mode").fetchone()
-                if not mode_row or str(mode_row[0]).lower() != "wal":
-                    connection.execute("PRAGMA journal_mode=WAL")
-                if not connection.execute("SELECT 1 FROM sqlite_master WHERE name='schema_info'").fetchone():
-                    connection.executescript(Path(__file__).with_name("storage_schema.sql").read_text(encoding="utf-8"))
-                version = connection.execute("SELECT version FROM schema_info").fetchone()[0]
-                if version != SCHEMA_VERSION:
-                    raise StorageError(f"Unsupported project database version: {version}")
+                identity = _db_file_identity(self.path)
+                if identity is None or _VALIDATED_DATABASES.get(key) != identity:
+                    mode_row = connection.execute("PRAGMA journal_mode").fetchone()
+                    if not mode_row or str(mode_row[0]).lower() != "wal":
+                        connection.execute("PRAGMA journal_mode=WAL")
+                    if not connection.execute("SELECT 1 FROM sqlite_master WHERE name='schema_info'").fetchone():
+                        connection.executescript(Path(__file__).with_name("storage_schema.sql").read_text(encoding="utf-8"))
+                    version = connection.execute("SELECT version FROM schema_info").fetchone()[0]
+                    if version != SCHEMA_VERSION:
+                        _VALIDATED_DATABASES.pop(key, None)
+                        raise StorageError(f"Unsupported project database version: {version}")
+                    new_identity = _db_file_identity(self.path)
+                    if new_identity is not None:
+                        _VALIDATED_DATABASES[key] = new_identity
                 with connection:
                     yield connection
             except sqlite3.Error as error:
+                _VALIDATED_DATABASES.pop(key, None)
                 raise StorageError(f"Project database operation failed: {self.path}: {error}") from error
             finally:
                 if connection is not None:
                     connection.close()
+                if self._managed_depth == 0:
+                    _VALIDATED_DATABASES.pop(key, None)
 
     def _run_with_retry(self, operation: Callable[[sqlite3.Connection], _T]) -> _T:
         attempts = len(self._retry_delays) + 1
         for attempt in range(attempts):
+            self._managed_depth += 1
             try:
                 with self.connect() as connection:
                     return operation(connection)
@@ -118,6 +165,12 @@ class SqliteProjectStore:
                     self._sleep(self._retry_delays[attempt])
                     continue
                 raise
+            finally:
+                self._managed_depth -= 1
+
+    def run_operation(self, operation: Callable[[sqlite3.Connection], _T]) -> _T:
+        """Execute a short atomic database operation with transient-lock retries."""
+        return self._run_with_retry(operation)
 
     def get(self, scope: str, key: str) -> bytes | None:
         row = self._run_with_retry(

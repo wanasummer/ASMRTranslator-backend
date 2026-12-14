@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 import wave
 
-from modules.audio_splitter import split_audio
+from modules.audio.splitter import split_audio
 from modules.tts.plugin_contract import TTSSynthesisRequest
 from modules.tts.references import arrangement_segment, write_reference_profile
 
@@ -26,8 +26,8 @@ class ParentReferenceTests(unittest.TestCase):
                 text="中文", source_text="日本語", skip_tts=False,
                 aligned_sentence=SimpleNamespace(source_block_id="parent", source_start_ms=100, source_end_ms=1900))
             folder = work / "chunk_0/01_segments"
-            with patch("modules.audio_splitter.get_audio_duration", return_value=2), \
-                 patch("modules.audio_splitter._normalize_audio", side_effect=shutil.copyfile):
+            with patch("modules.audio.splitter.get_audio_duration", return_value=2), \
+                 patch("modules.audio.splitter._normalize_audio", side_effect=shutil.copyfile):
                 segment = split_audio(str(source), [block], str(folder), include_asr_blocks=True,
                                       reference_audio_path=str(processed))[0]
                 for field, sample in (("segment_file", b"\x01\x00"), ("speech_file", b"\x02\x00"),
@@ -53,8 +53,8 @@ class ParentReferenceTests(unittest.TestCase):
                 with wave.open(str(root / name), "wb") as audio:
                     audio.setparams((2, 2, 24000, 0, "NONE", "not compressed"))
                     audio.writeframes(b"\0" * frames * 4)
-            with patch("modules.audio_splitter.get_audio_duration", return_value=2), \
-                 patch("modules.audio_splitter._normalize_audio", side_effect=shutil.copyfile):
+            with patch("modules.audio.splitter.get_audio_duration", return_value=2), \
+                 patch("modules.audio.splitter._normalize_audio", side_effect=shutil.copyfile):
                 with self.assertRaisesRegex(ValueError, "timeline"):
                     split_audio(str(root / "original.wav"), [], str(root / "slices"),
                                 reference_audio_path=str(root / "processed.wav"))
@@ -74,8 +74,8 @@ class ParentReferenceTests(unittest.TestCase):
                 source_text="日本語", skip_tts=False, aligned_sentence=aligned)
                 for i, start, end in [(0, 200, 500), (1, 1000, 1200)]]
             folder = work / "chunk_0/01_segments"
-            with patch("modules.audio_splitter.get_audio_duration", return_value=2), \
-                 patch("modules.audio_splitter._normalize_audio", side_effect=shutil.copyfile):
+            with patch("modules.audio.splitter.get_audio_duration", return_value=2), \
+                 patch("modules.audio.splitter._normalize_audio", side_effect=shutil.copyfile):
                 rows = split_audio(str(source), blocks, str(folder), include_asr_blocks=True)
             self.assertEqual(rows[0]["asr_block_file"], rows[1]["asr_block_file"])
             request = TTSSynthesisRequest.from_segment(rows[0])

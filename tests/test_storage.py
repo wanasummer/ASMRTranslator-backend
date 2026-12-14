@@ -187,3 +187,51 @@ class ProjectStorageTests(unittest.TestCase):
                 read_log(stream.name),
                 "start\nseg-1\nseg-2\nseg-3\n" + ("x" * 4096) + "during-lock-1\nduring-lock-2\n",
             )
+
+    def test_cached_validation_skips_redundant_schema_and_wal_queries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = initialize_project(directory)
+            cache = SqliteResultCache(directory, "asr")
+            executed: list[str] = []
+            real_connect = sqlite3.connect
+
+            class _ConnectionProxy:
+                def __init__(self, inner):
+                    self._inner = inner
+
+                def execute(self, sql, *args, **kwargs):
+                    executed.append(sql)
+                    return self._inner.execute(sql, *args, **kwargs)
+
+                def __getattr__(self, item):
+                    return getattr(self._inner, item)
+
+                def __enter__(self):
+                    self._inner.__enter__()
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return self._inner.__exit__(exc_type, exc, tb)
+
+            with mock.patch("modules.storage.sqlite3.connect", side_effect=lambda *a, **kw: _ConnectionProxy(real_connect(*a, **kw))):
+                store.put("", "doc.txt", b"hello", "text/plain")
+                self.assertEqual(store.get("", "doc.txt"), b"hello")
+                store.append_log("", "run.log", "entry\n")
+                cache.save("k1", {"ok": True})
+                self.assertEqual(cache.load("k1"), {"ok": True})
+
+            self.assertFalse(any("PRAGMA journal_mode" in sql for sql in executed))
+            self.assertFalse(any("sqlite_master" in sql for sql in executed))
+            self.assertFalse(any("schema_info" in sql for sql in executed))
+
+    def test_path_locks_are_weakly_referenced_and_reclaimed(self):
+        import gc
+        from modules.storage import _DATABASE_LOCKS, _database_key, _database_lock
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "project.sqlite3"
+            key = _database_key(db_path)
+            lock = _database_lock(db_path)
+            self.assertIn(key, _DATABASE_LOCKS)
+            del lock
+            gc.collect()
+            self.assertNotIn(key, _DATABASE_LOCKS)

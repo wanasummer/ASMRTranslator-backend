@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -276,7 +277,7 @@ class SegmentOptimizeServiceAndStageTests(unittest.TestCase):
                 "api_key": "sk-test",
                 "model": "gpt-test",
             })
-            with mock.patch(
+            with mock.patch.dict(os.environ), mock.patch(
                 "sys.argv",
                 [
                     "main.py",

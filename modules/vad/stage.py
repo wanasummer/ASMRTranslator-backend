@@ -3,11 +3,44 @@
 import asyncio
 from dataclasses import replace
 
-from ..audio_splitter import get_audio_duration
+from ..error import ASRError
+from ..ffmpeg import get_audio_duration
+from ..pipeline_logger import print_progress
 from .analysis import analyze_regions, identify_regions
-from .artifacts import write_analysis, write_initial_regions
+from .artifacts import write_analysis, write_initial_regions, write_vad_output
 from .contracts import VadAnalysisError
 from .factory import create_vad, resolve_vad_config
+from .segments import optimize_asmr_segments
+
+_VAD_OPTIMIZE_KEYS = (
+    "min_sec", "target_min_sec", "target_max_sec", "max_sec",
+    "max_merge_gap_sec", "split_window_sec", "split_overlap_sec",
+)
+
+
+def _vad_optimize_kwargs(vad_cfg: dict) -> dict:
+    return {k: vad_cfg[k] for k in _VAD_OPTIMIZE_KEYS if k in vad_cfg}
+
+
+def run_vad_stage(audio_path: str, vad_cfg: dict, output_dir: str) -> list:
+    """Detect speech regions, optimize into ASR slices, and persist vad_output/."""
+    resolved = resolve_vad_config(vad_cfg)
+    vad_engine = create_vad(resolved)
+    if not vad_engine.available:
+        reason = getattr(vad_engine, "reason", "未知原因")
+        raise ASRError(f"VAD 不可用或未启用{reason}；无法生成 ASR 切片")
+    print_progress("asr", "正在检测人声区间", 0, 1)
+    raw_regions = asyncio.run(vad_engine.detect(audio_path))
+    print_progress("asr", "正在检测人声区间", 1, 1)
+    final_slices = optimize_asmr_segments(
+        raw_regions,
+        audio_duration_sec=get_audio_duration(audio_path),
+        **_vad_optimize_kwargs(resolved),
+    )
+    write_vad_output(output_dir, raw_regions, final_slices, resolved)
+    print(f"       [asr] VAD 检出 {len(raw_regions)} 个人声区间，"
+          f"切片优化为 {len(final_slices)} 片（vad_output/ 已写入）")
+    return final_slices
 
 
 def run_analysis_stage(audio_path, vad_config, output_dir):

@@ -3,7 +3,7 @@ import unittest
 from unittest import mock
 
 from modules.error import PipelineError
-from modules.tts_engine import generate_tts
+from modules.tts.batch_engine import generate_tts
 
 
 class _FailingAdapter:
@@ -18,7 +18,7 @@ class TtsFailFastTest(unittest.TestCase):
     def test_failed_segment_does_not_create_silence(self):
         segment = {"index": 0, "speaker": None, "text": "你好"}
         with tempfile.TemporaryDirectory() as directory, \
-             mock.patch("modules.tts_engine._get_adapter", return_value=_FailingAdapter()):
+             mock.patch("modules.tts.batch_engine._get_adapter", return_value=_FailingAdapter()):
             with self.assertRaises(PipelineError) as caught:
                 generate_tts([segment], directory, max_concurrent=1)
             self.assertEqual(caught.exception.descriptor.code, "TTS_SEGMENT_FAILED")

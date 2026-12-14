@@ -60,20 +60,26 @@ class SqliteResultCache:
         self.namespace = prefix + namespace
 
     def load(self, key: str) -> Any:
-        with self.store.connect() as connection:
-            row = connection.execute(
+        row = self.store.run_operation(
+            lambda connection: connection.execute(
                 "SELECT payload FROM cache_entries WHERE scope=? AND namespace=? AND cache_key=? AND status='succeeded'",
-                (self.scope, self.namespace, key)).fetchone()
+                (self.scope, self.namespace, key),
+            ).fetchone()
+        )
         return json.loads(row[0]) if row else None
 
     def _write(self, key: str, status: str, value: Any) -> None:
         from .storage import encode_json
         import time
-        with self.store.connect() as connection:
-            connection.execute("""INSERT INTO cache_entries(scope,namespace,cache_key,status,payload,updated_at)
+        encoded = encode_json(value).decode("utf-8")
+        self.store.run_operation(
+            lambda connection: connection.execute(
+                """INSERT INTO cache_entries(scope,namespace,cache_key,status,payload,updated_at)
                 VALUES(?,?,?,?,?,?) ON CONFLICT(scope,namespace,cache_key) DO UPDATE SET
                 status=excluded.status,payload=excluded.payload,updated_at=excluded.updated_at""",
-                (self.scope, self.namespace, key, status, encode_json(value).decode('utf-8'), time.time_ns() // 1_000_000))
+                (self.scope, self.namespace, key, status, encoded, time.time_ns() // 1_000_000),
+            )
+        )
 
     def save(self, key: str, result: Any) -> None:
         self._write(key, "succeeded", result)

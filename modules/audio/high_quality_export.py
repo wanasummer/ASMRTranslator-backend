@@ -12,10 +12,10 @@ import tempfile
 
 import numpy as np
 
-from .audio_splitter import get_ffmpeg_path, get_ffprobe_path
-from .storage import save_json
-from .storage import address, read_json
-from .task_cache import file_digest
+from ..ffmpeg import get_ffmpeg_path, get_ffprobe_path
+from ..storage import save_json
+from ..storage import address, read_json
+from ..task_cache import file_digest
 
 RECIPE_PATH = "debug/high_quality_export.json"
 
@@ -82,7 +82,7 @@ def write_export_recipe(audio_path: str, segments: list[dict], settings: dict,
     Keep source identity and all TTS fingerprints so cleared/changed caches can
     never silently produce a different reconstruction. No input is mutated.
     """
-    from .storage import initialize_project
+    from ..storage import initialize_project
     initialize_project(output_dir)
     work = Path(output_dir).resolve()
     records, inputs = [], {}
@@ -115,7 +115,7 @@ def _source_record(audio_path: str, work: Path) -> dict:
 
 def write_timeline_recipe(audio_path: str, plan, output_dir: str) -> str:
     """Snapshot a whole-timeline arrangement plan (contract 2) with voice fingerprints."""
-    from .storage import initialize_project
+    from ..storage import initialize_project
     initialize_project(output_dir)
     work = Path(output_dir).resolve()
     listen_mode = getattr(plan, "listen_mode", "overlay")
@@ -253,7 +253,7 @@ def _render_arrangement_input(recipe: dict, work: Path, folder: Path) -> list[st
 
 def _render_high_quality(recipe_path: str, target_path: str) -> str:
     """Rebuild through the recorded renderer at the native source profile."""
-    from .audio_metadata import create_metadata_reader, write_audio_metadata
+    from .metadata import create_metadata_reader, write_audio_metadata
 
     recipe, work = load_recipe(recipe_path)
     source = recipe["source"]["path"]
@@ -292,7 +292,7 @@ def _render_high_quality(recipe_path: str, target_path: str) -> str:
 def _render_segment_input(recipe: dict, work: Path, folder: Path, profile: AudioProfile) -> list[str]:
     """Rebuild a contract-1 recipe through the slice mode strategies as raw PCM."""
     from .mode_builders import create_segment_builder
-    from .audio_joiner import apply_follow_translation_cap
+    from .joiner import apply_follow_translation_cap
     segments = _native_slices(recipe, work, folder, profile)
     builder = create_segment_builder(**recipe["settings"])
     builder.wav_params = profile.wav_params

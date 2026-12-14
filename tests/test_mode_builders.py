@@ -1,4 +1,4 @@
-"""Tests for modules.mode_builders (listen-mode Strategy pattern).
+"""Tests for modules.audio.mode_builders (listen-mode Strategy pattern).
 
 Run from the project root:  python -m unittest tests.test_mode_builders
 Fully offline — delegation is verified with mock.patch, no audio is touched.
@@ -14,7 +14,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from modules.mode_builders import (
+from modules.audio.mode_builders import (
     create_segment_builder,
     DualBuilder,
     PhantomBuilder,
@@ -95,14 +95,14 @@ class DelegationTest(unittest.TestCase):
             self.assertIs(out, segs)  # identical list object, nothing mutated
             self.assertFalse(os.path.exists(build_dir))
 
-    @mock.patch("modules.mode_builders.build_dual_segments")
+    @mock.patch("modules.audio.mode_builders.build_dual_segments")
     def test_dual_delegation(self, m_build):
         m_build.return_value = "RESULT"
         out = DualBuilder(gap_ms=300).build("SEGS", "/out/04_dual", max_workers=5)
         m_build.assert_called_once_with("SEGS", "/out/04_dual", gap_ms=300, max_workers=5)
         self.assertEqual(out, "RESULT")
 
-    @mock.patch("modules.mode_builders.build_sync_segments")
+    @mock.patch("modules.audio.mode_builders.build_sync_segments")
     def test_sync_delegation(self, m_build):
         m_build.return_value = "RESULT"
         out = SyncBuilder(sync_mode="follow_translation").build(
@@ -112,7 +112,7 @@ class DelegationTest(unittest.TestCase):
             follow_original_rate=1.15, max_workers=5)
         self.assertEqual(out, "RESULT")
 
-    @mock.patch("modules.mode_builders.build_phantom_segments")
+    @mock.patch("modules.audio.mode_builders.build_phantom_segments")
     def test_phantom_delegation_omits_fade(self, m_build):
         # The pipeline only ever passed delay/reverb/lowpass; fade stays at defaults.
         m_build.return_value = "RESULT"
@@ -125,7 +125,7 @@ class DelegationTest(unittest.TestCase):
             orig_fade_ms=0, tts_fade_ms=0, virtual_fade=False)
         self.assertEqual(out, "RESULT")
 
-    @mock.patch("modules.mode_builders.build_phantom_segments")
+    @mock.patch("modules.audio.mode_builders.build_phantom_segments")
     def test_phantom_delegation_forwards_sync_mode(self, m_build):
         m_build.return_value = "RESULT"
         out = PhantomBuilder(sync_mode="follow_translation").build(
@@ -137,7 +137,7 @@ class DelegationTest(unittest.TestCase):
             orig_fade_ms=0, tts_fade_ms=0, virtual_fade=False)
         self.assertEqual(out, "RESULT")
 
-    @mock.patch("modules.mode_builders.build_phantom_segments")
+    @mock.patch("modules.audio.mode_builders.build_phantom_segments")
     def test_phantom_delegation_forwards_fades(self, m_build):
         m_build.return_value = "RESULT"
         out = PhantomBuilder(orig_fade_ms=800, tts_fade_ms=600,
@@ -149,7 +149,7 @@ class DelegationTest(unittest.TestCase):
             orig_fade_ms=800, tts_fade_ms=600, virtual_fade=True)
         self.assertEqual(out, "RESULT")
 
-    @mock.patch("modules.mode_builders.build_dual_segments")
+    @mock.patch("modules.audio.mode_builders.build_dual_segments")
     def test_config_not_mutated_across_build_calls(self, m_build):
         b = DualBuilder(gap_ms=200)
         b.build(["a"], "/x", max_workers=2)

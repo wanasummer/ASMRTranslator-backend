@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -303,7 +304,8 @@ class PreflightProtocolTests(unittest.TestCase):
             print('[llm-http-error] {"status":503}')
             return {"success": False, "message": "大模型服务暂时繁忙（HTTP 503）"}
 
-        with patch.object(sys, "argv", ["main.py", "--preflight"]), \
+        with patch.dict(os.environ), \
+             patch.object(sys, "argv", ["main.py", "--preflight"]), \
              patch.object(sys, "stdin", io.StringIO('{"service":"llm","config":{}}')), \
              patch("modules.preflight.run_preflight_payload", side_effect=fake_check), \
              contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):

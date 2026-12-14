@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import unittest
 from contextlib import redirect_stdout
@@ -107,6 +108,7 @@ class AtomicSubtitleLlmTests(unittest.TestCase):
         stdout = StringIO()
         stdin = StringIO(json.dumps({"action": "unknown", "config": {"llmProvider": "openai", "llmModel": "m", "llmApiKey": "k"}}))
         with (
+            patch.dict(os.environ),
             patch.object(sys, "argv", ["main.py", "--subtitle-llm"]),
             patch.object(sys, "stdin", stdin),
             redirect_stdout(stdout),

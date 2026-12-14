@@ -9,9 +9,9 @@ from unittest.mock import Mock, patch
 
 from pydub import AudioSegment
 
-from modules.mode_builders import create_segment_builder
+from modules.audio.mode_builders import create_segment_builder
 from modules.storage import initialize_project, read_text, save_text
-from modules.timeline_render import (
+from modules.audio.timeline_render import (
     ArrangedClip,
     ArrangementAudioResult,
     ArrangementPlan,
@@ -121,8 +121,8 @@ class TimelineRenderTests(unittest.TestCase):
 
     def test_pipeline_routes_timeline_modes_through_the_renderer_only(self):
         from modules.pipeline import run_pipeline
-        from modules.audio_joiner import SegmentPlacement
-        from modules.timeline_render import TimelineRender
+        from modules.audio.joiner import SegmentPlacement
+        from modules.audio.timeline_render import TimelineRender
         with patch.dict(os.environ):
             import main  # noqa: F401 - CLI import loads the user dotenv; keep it out of other tests.
         with tempfile.TemporaryDirectory() as d, ExitStack() as stack:
@@ -146,24 +146,24 @@ class TimelineRenderTests(unittest.TestCase):
             mocks = {}
             for target, value in {
                 "modules.pipeline.parse_vtt": blocks,
-                "modules.pipeline.get_audio_duration": 10,
-                "modules.pipeline.split_audio": segments,
-                "modules.pipeline.generate_tts": segments,
-                "modules.pipeline.build_tts_handler_chain": chain,
-                "modules.pipeline.align_tts_to_original": segments,
-                "modules.pipeline.enforce_tts_budget": segments,
-                "modules.pipeline.join_audio": None,
-                "modules.pipeline.create_segment_builder": builder,
-                "modules.audio_metadata.create_metadata_reader": Mock(),
-                "modules.audio_metadata.write_audio_metadata": "metadata.json",
-                "modules.high_quality_export.write_timeline_recipe": "recipe.json",
+                "modules.audio.stage.get_audio_duration": 10,
+                "modules.audio.stage.split_audio": segments,
+                "modules.audio.stage.generate_tts": segments,
+                "modules.audio.stage.build_tts_handler_chain": chain,
+                "modules.audio.stage.align_tts_to_original": segments,
+                "modules.audio.stage.enforce_tts_budget": segments,
+                "modules.audio.stage.join_audio": None,
+                "modules.audio.stage.create_segment_builder": builder,
+                "modules.audio.metadata.create_metadata_reader": Mock(),
+                "modules.audio.metadata.write_audio_metadata": "metadata.json",
+                "modules.audio.high_quality_export.write_timeline_recipe": "recipe.json",
             }.items():
                 mocks[target] = stack.enter_context(patch(target, return_value=value))
-            stack.enter_context(patch("modules.timeline_render.render_initial_timeline", side_effect=render))
+            stack.enter_context(patch("modules.audio.timeline_render.render_initial_timeline", side_effect=render))
             with redirect_stdout(StringIO()):
                 result = run_pipeline(str(source), "source.vtt", str(output), tts_volume=.5)
             for skipped in ("align_tts_to_original", "enforce_tts_budget", "join_audio"):
-                mocks[f"modules.pipeline.{skipped}"].assert_not_called()
+                mocks[f"modules.audio.stage.{skipped}"].assert_not_called()
             builder.build.assert_not_called()
             self.assertEqual(result["high_quality_recipe"], "recipe.json")
             self.assertIn("00:00:05.000 --> 00:00:06.000", read_text(result["final_vtt"]))

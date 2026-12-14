@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock, mock_open, patch
 
 from modules.asr.common_asr_adapter import CommonASRAdapter
 from modules.asr.qwen_asr_adapter import FunASRAdapter
-from modules.asr_engine import SentenceSegment, _group_sentences_into_slices
+from modules.asr.slice_engine import SentenceSegment, _group_sentences_into_slices
 from modules.detect import (
     AsrBoostConfig,
     AsrBoostDetectStage,

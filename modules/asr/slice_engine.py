@@ -28,25 +28,25 @@ from typing import Optional
 
 import httpx
 
-from .network import async_client
+from ..network import async_client
 
-from .asr import create_asr
-from .asr.models import ASRSegment, ASRResult, AudioChunk, SentenceSegment
-from .asr.no_speech import ASRNoSpeechError
-from .asr.segmentation import (
+from . import create_asr
+from .models import ASRSegment, ASRResult, AudioChunk, SentenceSegment
+from .no_speech import ASRNoSpeechError
+from .segmentation import (
     dedupe_overlaps,
     extract_ranges,
     merge_into_sentences,
     to_absolute,
 )
-from .error import ASRError
-from .io import intermediate_dir
-from .storage import save_json
-from .pipeline_logger import print_progress
-from .vtt_parser import VTTBlock
-from .task_cache import SqliteResultCache, cache_key, file_digest, public_settings
+from ..error import ASRError
+from ..io import intermediate_dir
+from ..storage import save_json
+from ..pipeline_logger import print_progress
+from ..vtt_parser import VTTBlock
+from ..task_cache import SqliteResultCache, cache_key, file_digest, public_settings
 
-# Default backend — the only ASR engine shipped.
+# Default backend when none is specified explicitly.
 _DEFAULT_BACKEND = "fish-asr"
 # Top-level asr_kwargs keys forwarded to the adapter constructor.
 _ADAPTER_KEYS = ("api_key", "base_url", "workspace_id", "timeout", "max_retries")
@@ -119,14 +119,20 @@ def _build_adapter_kwargs(asr_kwargs: dict, cfg: dict, language: str) -> dict:
 
 
 async def _transcribe_chunks(chunks, adapter, max_workers, progress_cb,
-                             result_cache=None, cache_settings=None) -> list:
+                             result_cache=None, cache_settings=None,
+                             *,
+                             allow_partial_failure: bool = False,
+                             extra_429_tries: int = _EXTRA_429_TRIES,
+                             per_slice_timeout: Optional[float] = None,
+                             issues_out: Optional[list[dict]] = None) -> list:
     """Transcribe all chunks on one event loop, capped at ``max_workers``.
 
     Adapters that accept a ``client=`` kwarg share a single ``httpx.AsyncClient``
     across every request — one TLS handshake instead of one per chunk. A chunk
     that fails is recorded while all other chunks are attempted. Once drained,
-    any failures raise a stage error. Returns ``(chunk, ASRResult)`` pairs in completion
-    order; ``progress_cb(done, total)`` fires once per chunk.
+    any failures raise a stage error unless ``allow_partial_failure`` is True.
+    Returns ``(chunk, ASRResult)`` pairs in completion order;
+    ``progress_cb(done, total)`` fires once per chunk.
     """
     sem = asyncio.Semaphore(max_workers)
     total = len(chunks)
@@ -135,14 +141,19 @@ async def _transcribe_chunks(chunks, adapter, max_workers, progress_cb,
     async def _one(chunk: AudioChunk, client) -> tuple:
         # Fish 的并发限制(429)除适配器内部重试外，这里在信号量外再补几次：
         # 等待期间释放并发槽，其它 chunk 可以继续转写。重试耗尽即停止。
-        for attempt in range(_EXTRA_429_TRIES + 1):
+        for attempt in range(extra_429_tries + 1):
             retry_429 = False
             async with sem:
                 try:
-                    if client is not None:
-                        result = await adapter.transcribe(chunk.path, client=client)
+                    coro = (
+                        adapter.transcribe(chunk.path, client=client)
+                        if client is not None
+                        else adapter.transcribe(chunk.path)
+                    )
+                    if per_slice_timeout is not None:
+                        result = await asyncio.wait_for(coro, timeout=per_slice_timeout)
                     else:
-                        result = await adapter.transcribe(chunk.path)
+                        result = await coro
                 except ASRNoSpeechError:
                     result = ASRResult(
                         text="",
@@ -151,13 +162,25 @@ async def _transcribe_chunks(chunks, adapter, max_workers, progress_cb,
                     )
                     print(f"       [asr] chunk {chunk.id} 未识别到文字，按空片段继续")
                     return chunk, result
+                except asyncio.TimeoutError as e:
+                    if attempt < extra_429_tries:
+                        retry_429 = True
+                    else:
+                        from ..error import AsrError, descriptor
+                        segment = chunks.index(chunk) + 1
+                        raise AsrError(
+                            descriptor("ASR_TIMEOUT"),
+                            detail=f"chunk {chunk.id} timed out after {per_slice_timeout}s",
+                            cause=e,
+                            context={"segment": segment, "backend": adapter.name},
+                        ) from e
                 except ASRError as e:
                     if (("429" in str(e) or e.descriptor.code in
                          ("ASR_UNREACHABLE", "ASR_TIMEOUT", "ASR_RATE_LIMITED"))
-                            and attempt < _EXTRA_429_TRIES):
+                            and attempt < extra_429_tries):
                         retry_429 = True
                     else:
-                        from .error import AsrError, descriptor
+                        from ..error import AsrError, descriptor
                         segment = chunks.index(chunk) + 1
                         mapped = (e.descriptor if e.descriptor.code != "ASR_SEGMENT_FAILED"
                                   else descriptor("ASR_SEGMENT_FAILED", segment=segment))
@@ -167,10 +190,10 @@ async def _transcribe_chunks(chunks, adapter, max_workers, progress_cb,
                             context={"segment": segment, "backend": adapter.name},
                         ) from e
                 except Exception as e:
-                    if isinstance(e, httpx.TransportError) and attempt < _EXTRA_429_TRIES:
+                    if isinstance(e, httpx.TransportError) and attempt < extra_429_tries:
                         retry_429 = True
                     else:
-                        from .error import AsrError, descriptor
+                        from ..error import AsrError, descriptor
                         segment = chunks.index(chunk) + 1
                         raise AsrError(
                             descriptor("ASR_SEGMENT_FAILED", segment=segment),
@@ -179,7 +202,7 @@ async def _transcribe_chunks(chunks, adapter, max_workers, progress_cb,
                         ) from e
                 else:
                     if (result.text or "").strip() and not result.segments:
-                        from .error import AsrError, descriptor
+                        from ..error import AsrError, descriptor
                         segment = chunks.index(chunk) + 1
                         raise AsrError(
                             descriptor("ASR_TIMESTAMPS_MISSING"),
@@ -190,9 +213,9 @@ async def _transcribe_chunks(chunks, adapter, max_workers, progress_cb,
             if retry_429:
                 print(f"       [asr] chunk {chunk.id} 触发限流或网络错误，"
                       f"释放并发槽等待 {2 ** attempt:.0f}s 后重试"
-                      f"（{attempt + 1}/{_EXTRA_429_TRIES}）")
+                      f"（{attempt + 1}/{extra_429_tries}）")
                 await asyncio.sleep(2 ** attempt + random.uniform(0, 0.5))
-        from .error import AsrError, descriptor
+        from ..error import AsrError, descriptor
         segment = chunks.index(chunk) + 1
         raise AsrError(descriptor("ASR_SEGMENT_FAILED", segment=segment),
                        detail="rate-limit retries exhausted",
@@ -244,8 +267,19 @@ async def _transcribe_chunks(chunks, adapter, max_workers, progress_cb,
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
         if failures:
+            if allow_partial_failure:
+                for error in failures:
+                    ctx = getattr(error, "context", {}) or {}
+                    print(f"       [asr-warn] {adapter.name} 切片 {ctx.get('segment', '?')} 失败已跳过: {error}")
+                    if issues_out is not None:
+                        issues_out.append({
+                            "backend": adapter.name,
+                            "segment": ctx.get("segment"),
+                            "error": str(error),
+                        })
+                return results
             error = failures[0]
-            from .error import AsrError, PipelineError, descriptor
+            from ..error import AsrError, PipelineError, descriptor
             raise AsrError(
                 error.descriptor if isinstance(error, PipelineError)
                 else descriptor("ASR_SEGMENT_FAILED", segment=1),
@@ -257,7 +291,14 @@ async def _transcribe_chunks(chunks, adapter, max_workers, progress_cb,
         return results
 
     if supports_client:
-        async with async_client(client_factory=httpx.AsyncClient, timeout=getattr(adapter, "timeout", 120.0)) as client:
+        client_timeout = getattr(adapter, "timeout", 120.0)
+        if per_slice_timeout is not None:
+            client_timeout = min(float(client_timeout), float(per_slice_timeout))
+        async with async_client(
+            client_factory=httpx.AsyncClient,
+            network_policy=getattr(adapter, "_network_policy", None),
+            timeout=client_timeout,
+        ) as client:
             return await _run(client)
     return await _run(None)
 
@@ -291,6 +332,15 @@ def process_audio(
     output_dir: str = ".",
     max_workers: int = 3,
     backend: str = _DEFAULT_BACKEND,
+    *,
+    allow_partial_failure: bool = False,
+    extra_429_tries: Optional[int] = None,
+    max_retries_override: Optional[int] = None,
+    per_slice_timeout: Optional[float] = None,
+    sample_rate: int = 24000,
+    channels: int = 2,
+    pre_extracted_chunks: Optional[list[AudioChunk]] = None,
+    issues_out: Optional[list[dict]] = None,
 ) -> list[SentenceSegment]:
     """Transcribe the given speech slices and return sentence-level segments.
 
@@ -302,7 +352,24 @@ def process_audio(
     """
     asr_kwargs = dict(asr_kwargs or {})
     cfg = _load_config(asr_kwargs)
-    adapter = create_asr(backend, **_build_adapter_kwargs(asr_kwargs, cfg, language))
+    adapter_kwargs = _build_adapter_kwargs(asr_kwargs, cfg, language)
+    extra_overrides: dict[str, object] = {}
+    if max_retries_override is not None:
+        extra_overrides["max_retries"] = max_retries_override
+    if per_slice_timeout is not None:
+        existing_timeout = adapter_kwargs.get("timeout")
+        extra_overrides["timeout"] = (
+            min(float(existing_timeout), float(per_slice_timeout))
+            if existing_timeout is not None
+            else float(per_slice_timeout)
+        )
+    if extra_overrides:
+        try:
+            adapter = create_asr(backend, **{**adapter_kwargs, **extra_overrides})
+        except TypeError:
+            adapter = create_asr(backend, **adapter_kwargs)
+    else:
+        adapter = create_asr(backend, **adapter_kwargs)
     if not adapter.is_configured():
         raise ASRError(f"未配置 {adapter.name} API Key")
 
@@ -313,15 +380,22 @@ def process_audio(
     if not slices:
         print("       [warn] 无任何 ASR 切片（VAD 未检出人声），字幕将为空。")
         return []
-    print_progress("asr", "正在提取音频切片", 0, 1)
-    chunks = extract_ranges(
-        audio_path,
-        [(r.start, r.end) for r in slices],
-        slices_dir,
-    )
-    print_progress("asr", "正在提取音频切片", 1, 1)
-    print(f"       [asr] 切片提取完成：{len(chunks)} 个 WAV，"
-          f"耗时 {time.perf_counter() - t0:.1f}s")
+    if pre_extracted_chunks is not None:
+        chunks = list(pre_extracted_chunks)
+    else:
+        print_progress("asr", "正在提取音频切片", 0, 1)
+        extract_kwargs = {}
+        if sample_rate != 24000 or channels != 2:
+            extract_kwargs = {"sample_rate": sample_rate, "channels": channels}
+        chunks = extract_ranges(
+            audio_path,
+            [(r.start, r.end) for r in slices],
+            slices_dir,
+            **extract_kwargs,
+        )
+        print_progress("asr", "正在提取音频切片", 1, 1)
+        print(f"       [asr] 切片提取完成：{len(chunks)} 个 WAV，"
+              f"耗时 {time.perf_counter() - t0:.1f}s")
 
     # 2. Parallel transcription.
     def _progress(done: int, total: int) -> None:
@@ -329,10 +403,19 @@ def process_audio(
         print_progress("asr", "正在识别语音", done, total)
 
     t1 = time.perf_counter()
+    effective_extra_429 = (
+        (0 if allow_partial_failure else _EXTRA_429_TRIES)
+        if extra_429_tries is None
+        else extra_429_tries
+    )
     pairs = asyncio.run(_transcribe_chunks(
         chunks, adapter, max_workers, _progress,
         SqliteResultCache(output_dir, "asr_results"),
         _build_adapter_kwargs(asr_kwargs, cfg, language),
+        allow_partial_failure=allow_partial_failure,
+        extra_429_tries=effective_extra_429,
+        per_slice_timeout=per_slice_timeout,
+        issues_out=issues_out,
     ))
     print(f"       [asr] 语音识别完成：{len(pairs)}/{len(chunks)}，"
           f"耗时 {time.perf_counter() - t1:.1f}s")
@@ -382,7 +465,7 @@ def _collapse_overlapping_slices(slices):
     resulting blocks tile the timeline without overlap.
     """
     from dataclasses import replace
-    from .vad.timeline import speech_bounds_ms
+    from ..vad.timeline import speech_bounds_ms
     out = []
     for r in sorted(slices, key=lambda s: s.start):
         speech_start, speech_end = speech_bounds_ms(r)
@@ -497,6 +580,15 @@ def transcribe_slices(
     output_dir: str = ".",
     slices=None,
     max_workers: int = 3,
+    *,
+    allow_partial_failure: bool = False,
+    extra_429_tries: Optional[int] = None,
+    max_retries_override: Optional[int] = None,
+    per_slice_timeout: Optional[float] = None,
+    sample_rate: int = 24000,
+    channels: int = 2,
+    pre_extracted_chunks: Optional[list[AudioChunk]] = None,
+    issues_out: Optional[list[dict]] = None,
 ) -> list[VTTBlock]:
     """Transcribe the VAD-produced speech slices into ``VTTBlock`` subtitles.
 
@@ -510,6 +602,23 @@ def transcribe_slices(
         ASRError: If the adapter is not configured or transcription fails.
     """
     asr_kwargs = dict(asr_kwargs or {})
+    extra = {}
+    if allow_partial_failure:
+        extra["allow_partial_failure"] = True
+    if extra_429_tries is not None:
+        extra["extra_429_tries"] = extra_429_tries
+    if max_retries_override is not None:
+        extra["max_retries_override"] = max_retries_override
+    if per_slice_timeout is not None:
+        extra["per_slice_timeout"] = per_slice_timeout
+    if sample_rate != 24000:
+        extra["sample_rate"] = sample_rate
+    if channels != 2:
+        extra["channels"] = channels
+    if pre_extracted_chunks is not None:
+        extra["pre_extracted_chunks"] = pre_extracted_chunks
+    if issues_out is not None:
+        extra["issues_out"] = issues_out
     sentences = process_audio(
         audio_path,
         slices or [],
@@ -518,5 +627,6 @@ def transcribe_slices(
         output_dir=output_dir,
         max_workers=max_workers,
         backend=backend,
+        **extra,
     )
     return _group_sentences_into_slices(sentences, slices or [])

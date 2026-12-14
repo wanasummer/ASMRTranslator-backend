@@ -18,7 +18,7 @@ from modules.detect.qwen_sentences import QwenSentencePartitioner
 from modules.detect.aligners import create_sentence_aligner
 from modules.detect.contracts import DetectError
 from modules.subtitle_processing.timeline import _build_sentence_blocks
-from modules.pipeline import _serialize_parsed_vtt_block
+from modules.asr.artifacts import serialize_subtitle_block as _serialize_parsed_vtt_block
 from modules.vad.contracts import AsrSlice
 from modules.vtt_parser import VTTBlock
 

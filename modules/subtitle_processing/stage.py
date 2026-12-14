@@ -5,6 +5,7 @@ from ..error import LLMError, PipelineError
 from ..llm import LLMConfig, is_configured
 from ..llm.contracts import Proofreading
 from ..llm.factory import LLMCapabilities
+from ..pipeline_logger import print_progress
 from .artifacts import write_segment_decisions_audit
 from .contracts import SubtitleStageInput, SubtitleStageResult
 from .timeline import _build_sentence_blocks
@@ -38,13 +39,28 @@ class LLMSubtitleStage:
         if self.capabilities is None:
             raise ValueError('Configured subtitle stage requires LLM capabilities')
         if value.source == 'asr':
-            proof = (Proofreading(value.transcripts, value.script_lines, self.capabilities.script_match)
-                     if value.transcripts else None)
-            blocks, stats = await self._translate_asr(
-                blocks, value.preserve_timeline, value.preserve_source_timeline or bool(proof), proof)
+            has_proofreading = bool(value.transcripts or value.script_lines or value.reference_spans)
+            proof = (
+                Proofreading(
+                    transcripts=value.transcripts,
+                    lines=value.script_lines,
+                    reference_spans=value.reference_spans,
+                    allow_merge=True,
+                    fail_open=value.fail_open or has_proofreading,
+                )
+                if has_proofreading
+                else None
+            )
+            blocks, stats, warnings = await self._translate_asr(
+                blocks,
+                value.preserve_timeline,
+                value.preserve_source_timeline or bool(proof),
+                proof,
+            )
+            return SubtitleStageResult(tuple(blocks), stats, tuple(warnings))
         else:
             blocks, stats = await self._polish_existing(blocks)
-        return SubtitleStageResult(tuple(blocks), stats)
+            return SubtitleStageResult(tuple(blocks), stats)
 
     async def _summarize_with_fallback(self, blocks) -> tuple[str, LLMError | None]:
         try:
@@ -129,43 +145,89 @@ class LLMSubtitleStage:
             return blocks, {"enabled": True, "translated": 0,
                             "untranslated": 0, "rewritten": 0,
                             "kept": len(blocks), "deleted": 0,
+                            "merged": 0, "degraded": 0,
                             "total": len(blocks), "failed_batches": 0,
-                            "summary_ok": False}
+                            "summary_ok": False}, []
 
         summary, summary_error = await self._summarize_with_fallback(translatable)
+        warnings: list[str] = []
+        if summary_error is not None:
+            warnings.append(f"剧情摘要生成失败，已继续校对翻译: {summary_error}")
+
+        def _llm_progress(done: int, total: int) -> None:
+            if total > 0:
+                print_progress("llm", "正在校对与翻译", done, total)
+
         try:
+            process_kwargs: dict[str, object] = {
+                "source": "asr",
+                "user_prompt": self.cfg.translation_prompt,
+                "allow_split": not preserve_source_timeline,
+                "proof": proof,
+            }
+            if proof is not None:
+                process_kwargs["on_progress"] = _llm_progress
             decisions = await self.segment_optimizer.process(
                 translatable,
                 summary,
-                source="asr",
-                user_prompt=self.cfg.translation_prompt,
-                allow_split=not preserve_source_timeline,
-                proof=proof,
+                **process_kwargs,
             )
-        except PipelineError:
-            if summary_error:
-                raise summary_error
-            raise
+        except PipelineError as exc:
+            if proof is not None and proof.fail_open:
+                msg = f"大模型校对阶段异常，已保留原声继续: {exc}"
+                print(f"       [llm-warn] {msg}")
+                warnings.append(msg)
+                decisions = {}
+            else:
+                if summary_error:
+                    raise summary_error
+                raise
+
+        for idx in sorted(decisions):
+            d = decisions[idx]
+            if d.degraded:
+                warnings.append(f"片段 {idx} 校对翻译降级保留原声 ({d.reason})")
 
         if self.output_dir:
             write_segment_decisions_audit(
-                self.output_dir, translatable, decisions,
-                source="asr", summary=summary, user_prompt=self.cfg.translation_prompt,
+                self.output_dir,
+                translatable,
+                decisions,
+                source="asr",
+                summary=summary,
+                user_prompt=self.cfg.translation_prompt,
                 transcripts=proof.transcripts if proof else None,
+                reference_spans=proof.reference_spans if proof else (),
+                warnings=warnings,
             )
 
         per_slice = {
             idx: list(decision.sentences)
             for idx, decision in decisions.items()
-            if decision.action == "keep"
+            if decision.action in ("keep", "merge") and not decision.degraded
+        }
+        merged_groups = {
+            idx: decision.merged_indices
+            for idx, decision in decisions.items()
+            if decision.action == "merge" and len(decision.merged_indices) >= 2 and not decision.degraded
         }
         deleted_indices = {
             idx for idx, decision in decisions.items()
             if decision.action == "delete"
         }
+        fallback_skip_indices = {
+            idx for idx, decision in decisions.items()
+            if decision.degraded
+        } | (
+            {block.index for block in translatable if block.index not in decisions}
+            if proof is not None and proof.fail_open
+            else set()
+        )
         translated = sum(len(v) for v in per_slice.values())
         kept_slices = len(per_slice)
         deleted_slices = len(deleted_indices)
+        merged_slices = len(merged_groups)
+        degraded_slices = len(fallback_skip_indices)
 
         blocks = _build_sentence_blocks(
             slice_blocks,
@@ -173,19 +235,23 @@ class LLMSubtitleStage:
             preserve_timeline,
             preserve_source_timeline,
             deleted_indices=deleted_indices,
+            merged_groups=merged_groups,
+            fallback_skip_indices=fallback_skip_indices,
         )
         print(
-            f"       [llm] 逐段决策完成：保留 {kept_slices} 个片段（{translated} 句），"
-            f"删除 {deleted_slices} 个片段（不生成字幕与配音）"
+            f"       [llm] 逐段决策完成：保留 {kept_slices} 个片段（{translated} 句，合并 {merged_slices} 组），"
+            f"删除 {deleted_slices} 个片段，降级保留原声 {degraded_slices} 个片段"
         )
         return blocks, {
             "enabled": True,
             "translated": translated,
-            "untranslated": 0,
+            "untranslated": degraded_slices,
             "rewritten": translated,
             "kept": kept_slices,
             "deleted": deleted_slices,
+            "merged": merged_slices,
+            "degraded": degraded_slices,
             "total": len(blocks),
             "failed_batches": 0,
             "summary_ok": summary_error is None,
-        }
+        }, warnings

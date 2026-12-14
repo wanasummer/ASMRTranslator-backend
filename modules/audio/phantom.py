@@ -10,7 +10,7 @@ where processed_tts is the loudness-aligned mono TTS run through:
     lowpass (sibilance softening) → convolution reverb (ffmpeg afir) → fade in/out.
 
 Level philosophy: the aligned TTS is already scaled to `tts_volume` (default 15%)
-relative to the original by modules.audio_loudness. The reverb wet is then normalized
+relative to the original by modules.audio.loudness. The reverb wet is then normalized
 to `reverb_mix` × dry level, so the whisper stays well below the original throughout.
 The original stereo is never touched or compressed (no ducking).
 
@@ -33,8 +33,8 @@ import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .audio_joiner import fit_translation_to_original
-from .audio_splitter import get_ffmpeg_path
+from .joiner import fit_translation_to_original
+from ..ffmpeg import get_ffmpeg_path
 
 # Deterministic synthetic room IR (small-room tail, ~0.8 s at 24 kHz).
 IR_DURATION_S = 0.8

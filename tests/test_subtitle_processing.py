@@ -13,7 +13,7 @@ from modules import text_normalization as normalization
 from modules.subtitle_processing import timeline
 from modules.text_normalization import strip_emotion_tags
 from modules.error import LLMError, PipelineError
-from modules.tts_engine import prepare_text_for_synthesis
+from modules.tts.batch_engine import prepare_text_for_synthesis
 from modules.vtt_parser import VTTBlock
 from tests.llm_support import FakeResponse as _FakeResponse, FakeHttpx, process_subtitles, process_asr
 

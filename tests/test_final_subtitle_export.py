@@ -60,7 +60,7 @@ class FinalSubtitleExportTest(unittest.TestCase):
 
 class AlignedSubtitleTest(unittest.TestCase):
     def test_actual_overlaps_stable_ids_and_omissions_are_preserved(self):
-        from modules.audio_joiner import SegmentPlacement
+        from modules.audio.joiner import SegmentPlacement
         blocks = [VTTBlock(10, 5000, 6000, "第一句", speaker="角色"),
                   VTTBlock(20, 6000, 7000, "丢弃"),
                   VTTBlock(30, 7000, 8000, "第三句")]
@@ -88,7 +88,7 @@ class AlignedSubtitleTest(unittest.TestCase):
 
     def test_pipeline_exports_returned_timeline_through_existing_final_vtt_contract(self):
         from modules.pipeline import run_pipeline
-        from modules.audio_joiner import JoinedAudio, SegmentPlacement
+        from modules.audio.joiner import JoinedAudio, SegmentPlacement
         # CLI import loads the user dotenv; keep it out of other tests.
         with patch.dict(os.environ):
             import main
@@ -111,19 +111,19 @@ class AlignedSubtitleTest(unittest.TestCase):
                 return JoinedAudio(path, (SegmentPlacement("10", 0, 800, 0, 800),))
             for target, value in {
                 "modules.pipeline.parse_vtt": blocks,
-                "modules.pipeline.get_audio_duration": 10,
-                "modules.pipeline.split_audio": segments,
-                "modules.pipeline.generate_tts": segments,
-                "modules.pipeline.build_tts_handler_chain": chain,
-                "modules.pipeline.align_tts_to_original": segments,
-                "modules.pipeline.enforce_tts_budget": segments,
-                "modules.pipeline.create_segment_builder": builder,
-                "modules.audio_metadata.create_metadata_reader": Mock(),
-                "modules.audio_metadata.write_audio_metadata": "metadata.json",
-                "modules.high_quality_export.write_export_recipe": "recipe.json",
+                "modules.audio.stage.get_audio_duration": 10,
+                "modules.audio.stage.split_audio": segments,
+                "modules.audio.stage.generate_tts": segments,
+                "modules.audio.stage.build_tts_handler_chain": chain,
+                "modules.audio.stage.align_tts_to_original": segments,
+                "modules.audio.stage.enforce_tts_budget": segments,
+                "modules.audio.stage.create_segment_builder": builder,
+                "modules.audio.metadata.create_metadata_reader": Mock(),
+                "modules.audio.metadata.write_audio_metadata": "metadata.json",
+                "modules.audio.high_quality_export.write_export_recipe": "recipe.json",
             }.items():
                 stack.enter_context(patch(target, return_value=value))
-            stack.enter_context(patch("modules.pipeline.join_audio", side_effect=join))
+            stack.enter_context(patch("modules.audio.stage.join_audio", side_effect=join))
             with redirect_stdout(StringIO()):
                 result = run_pipeline(str(source), "source.vtt", str(output))
             aligned = Path(result["final_vtt"])

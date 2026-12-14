@@ -3,6 +3,7 @@ from modules.storage import initialize_project, read_text, read_bytes, read_json
 from contextlib import ExitStack, redirect_stdout
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -45,11 +46,11 @@ class SubtitlesOnlyPipelineTest(unittest.TestCase):
             (output / "output.mp3").write_bytes(b"old audio")
             (output / "output.wav").write_bytes(b"old audio")
             forbidden = [
-                "modules.pipeline.split_audio", "modules.pipeline.generate_tts",
-                "modules.pipeline.build_tts_handler_chain", "modules.pipeline.create_segment_builder",
-                "modules.pipeline.align_tts_to_original", "modules.pipeline.join_audio",
-                "modules.pipeline.get_audio_duration",
-                "modules.audio_metadata.create_metadata_reader", "modules.audio_metadata.write_audio_metadata",
+                "modules.audio.stage.split_audio", "modules.audio.stage.generate_tts",
+                "modules.audio.stage.build_tts_handler_chain", "modules.audio.stage.create_segment_builder",
+                "modules.audio.stage.align_tts_to_original", "modules.audio.stage.join_audio",
+                "modules.audio.stage.get_audio_duration",
+                "modules.audio.metadata.create_metadata_reader", "modules.audio.metadata.write_audio_metadata",
             ]
             mocked = [stack.enter_context(patch(target)) for target in forbidden]
             with redirect_stdout(StringIO()):
@@ -80,7 +81,8 @@ class SubtitlesOnlyPipelineTest(unittest.TestCase):
             subtitle.write_text("WEBVTT\n", encoding="utf-8")
             output = StringIO()
             result = {"final_vtt": "final.vtt", "log_path": "run.log", "run_result": "run-result.json"}
-            with patch("sys.argv", ["main.py", str(source), str(subtitle), "--tts-backend", "subtitles-only",
+            with patch.dict(os.environ), \
+                    patch("sys.argv", ["main.py", str(source), str(subtitle), "--tts-backend", "subtitles-only",
                                      "--tts-backend-kwargs", "invalid-unused-json"]), \
                     patch("main.run_pipeline", return_value=result) as pipeline, redirect_stdout(output):
                 main.main()
@@ -116,8 +118,8 @@ class SubtitlesOnlyPipelineTest(unittest.TestCase):
                 source.write_bytes(b"source audio")
                 output = root / "work"
                 fake_http = FakeHttpx([])
-                with patch("modules.pipeline._run_vad_stage", return_value=[SpeechRegion(0.0, 4.5)]), \
-                        patch("modules.asr_engine.transcribe_slices", return_value=[VTTBlock(**vars(b)) for b in asr_blocks]), \
+                with patch("modules.vad.stage.run_vad_stage", return_value=[SpeechRegion(0.0, 4.5)]), \
+                        patch("modules.asr.slice_engine.transcribe_slices", return_value=[VTTBlock(**vars(b)) for b in asr_blocks]), \
                         patch.object(llm_runtime, "httpx", fake_http), \
                         redirect_stdout(StringIO()):
                     result = run_pipeline(

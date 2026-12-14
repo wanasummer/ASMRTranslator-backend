@@ -1,4 +1,4 @@
-"""Tests for modules.phantom_engine (Phantom Whisper build mode).
+"""Tests for modules.audio.phantom (Phantom Whisper build mode).
 
 Run from the project root:  python -m unittest tests.test_phantom_engine
 Zero new dependencies — synthetic WAVs are written with the stdlib `wave` module;
@@ -20,7 +20,7 @@ if _ROOT not in sys.path:
 
 from pydub import AudioSegment
 
-from modules.phantom_engine import (
+from modules.audio.phantom import (
     apply_phantom_dsp,
     build_phantom_segments,
     get_ir_path,
@@ -445,7 +445,7 @@ class BuildPhantomTest(unittest.TestCase):
                    "start_ms": 0,
                    "original_start_ms": 0,
                    "original_end_ms": 1200}
-            with mock.patch("modules.phantom_engine.apply_phantom_dsp") as m_dsp:
+            with mock.patch("modules.audio.phantom.apply_phantom_dsp") as m_dsp:
                 build_phantom_segments([seg], os.path.join(d, "phantom"),
                                        delay_ms=400, reverb_mix=0.4, lowpass_hz=3800,
                                        sync_mode="follow_original", max_workers=1)

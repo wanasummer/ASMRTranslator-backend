@@ -13,7 +13,7 @@ import io
 import os
 import wave
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 
 import httpx
 
@@ -313,6 +313,163 @@ class FunASRAdapter(ASRAdapter):
         except ASRNoSpeechError:
             return ASRResult("", wav_duration(audio_path), result_language, [])
 
+    async def transcribe_batch(
+        self,
+        audio_paths: Sequence[str],
+        language: Optional[str] = None,
+        timestamps: bool = True,
+        client: Optional[httpx.AsyncClient] = None,
+        *,
+        batch_size: int = 20,
+        per_batch_timeout: Optional[float] = None,
+        upload_concurrency: int = 6,
+    ) -> list[ASRResult | Exception]:
+        """Submit clips in batches to DashScope async Fun-ASR and return aligned results/errors."""
+        if not self.api_key:
+            raise ASRError("千问 ASR API Key 未配置")
+        paths = list(audio_paths)
+        if not paths:
+            return []
+        result_language = language or self.language
+        batch_limit = max(1, int(batch_size))
+        upload_sem = asyncio.Semaphore(max(1, int(upload_concurrency)))
+        effective_timeout = float(per_batch_timeout) if per_batch_timeout is not None else self._timeout
+
+        async def _run_all(shared_client: httpx.AsyncClient) -> list[ASRResult | Exception]:
+            outcomes: list[ASRResult | Exception] = [ASRError("Fun-ASR 未返回结果")] * len(paths)
+            for start in range(0, len(paths), batch_limit):
+                chunk_indices = list(range(start, min(len(paths), start + batch_limit)))
+                await self._transcribe_one_batch(
+                    shared_client,
+                    paths,
+                    chunk_indices,
+                    outcomes,
+                    result_language,
+                    timestamps,
+                    effective_timeout,
+                    upload_sem,
+                )
+            return outcomes
+
+        if client is not None:
+            return await _run_all(client)
+        async with async_client(
+            client_factory=httpx.AsyncClient,
+            network_policy=self._network_policy,
+            timeout=effective_timeout,
+        ) as own_client:
+            return await _run_all(own_client)
+
+    async def _transcribe_one_batch(
+        self,
+        client: httpx.AsyncClient,
+        paths: list[str],
+        chunk_indices: list[int],
+        outcomes: list[ASRResult | Exception],
+        language: str,
+        timestamps: bool,
+        timeout_sec: float,
+        upload_sem: asyncio.Semaphore,
+    ) -> None:
+        async def _upload_idx(idx: int) -> tuple[int, str | Exception]:
+            path = paths[idx]
+            async with upload_sem:
+                try:
+                    oss_url = await self._upload(client, path, object_name=f"{idx}_{Path(path).name}")
+                    return idx, oss_url
+                except Exception as exc:  # noqa: BLE001
+                    return idx, exc
+
+        upload_pairs = await asyncio.gather(*(_upload_idx(idx) for idx in chunk_indices))
+        uploaded: list[tuple[int, str]] = []
+        for idx, value in upload_pairs:
+            if isinstance(value, Exception):
+                outcomes[idx] = value
+            else:
+                uploaded.append((idx, value))
+        if not uploaded:
+            return
+
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+            "X-DashScope-Async": "enable",
+            "X-DashScope-OssResourceResolve": "enable",
+        }
+        try:
+            response = await client.post(
+                f"{self.base_url}/services/audio/asr/transcription",
+                headers=headers,
+                json={
+                    "model": "fun-asr",
+                    "input": {"file_urls": [url for _, url in uploaded]},
+                    "parameters": {"language_hints": [language]},
+                },
+            )
+            self._raise_for_status(response, "批量提交任务")
+            task_id = str((response.json().get("output") or {}).get("task_id") or "")
+            if not task_id:
+                raise ASRError("Fun-ASR 未返回任务 ID")
+
+            deadline = asyncio.get_running_loop().time() + timeout_sec
+            output: dict = {}
+            while True:
+                result_response = await client.get(f"{self.base_url}/tasks/{task_id}", headers=headers)
+                self._raise_for_status(result_response, "查询批量任务")
+                output = result_response.json().get("output") or {}
+                status = str(output.get("task_status") or "").upper()
+                if status == "SUCCEEDED":
+                    break
+                if status in {"FAILED", "CANCELED", "UNKNOWN"}:
+                    if is_no_speech(output):
+                        for idx, _ in uploaded:
+                            outcomes[idx] = ASRResult("", wav_duration(paths[idx]), language, [])
+                        return
+                    raise ASRError(f"Fun-ASR 批量任务失败：{output.get('message') or status}")
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise ASRError("Fun-ASR 批量任务等待超时")
+                await asyncio.sleep(self.poll_interval)
+        except ASRNoSpeechError:
+            for idx, _ in uploaded:
+                outcomes[idx] = ASRResult("", wav_duration(paths[idx]), language, [])
+            return
+        except Exception as exc:  # noqa: BLE001
+            for idx, _ in uploaded:
+                outcomes[idx] = exc
+            return
+
+        raw_results = output.get("results") or []
+        by_url: dict[str, dict] = {}
+        for item in raw_results:
+            if isinstance(item, dict) and isinstance(item.get("file_url"), str):
+                by_url[item["file_url"]] = item
+
+        async def _fetch_one(pos: int, idx: int, file_url: str) -> None:
+            item = by_url.get(file_url)
+            if item is None and pos < len(raw_results) and isinstance(raw_results[pos], dict):
+                item = raw_results[pos]
+            if not isinstance(item, dict):
+                outcomes[idx] = ASRError("Fun-ASR 批量任务缺少子任务结果")
+                return
+            if item.get("subtask_status") != "SUCCEEDED" or not item.get("transcription_url"):
+                if is_no_speech(item):
+                    outcomes[idx] = ASRResult("", wav_duration(paths[idx]), language, [])
+                else:
+                    outcomes[idx] = ASRError(f"Fun-ASR 识别失败：{item.get('message') or '未返回结果地址'}")
+                return
+            try:
+                transcript_response = await client.get(item["transcription_url"])
+                self._raise_for_status(transcript_response, "下载结果")
+                outcomes[idx] = self._parse_transcript(
+                    transcript_response.json(), paths[idx], language, timestamps
+                )
+            except ASRNoSpeechError:
+                outcomes[idx] = ASRResult("", wav_duration(paths[idx]), language, [])
+            except Exception as exc:  # noqa: BLE001
+                outcomes[idx] = exc
+
+        await asyncio.gather(*(_fetch_one(pos, idx, url) for pos, (idx, url) in enumerate(uploaded)))
+
     async def _transcribe(self, client: httpx.AsyncClient, audio_path: str, language: str, timestamps: bool) -> ASRResult:
         oss_url = await self._upload(client, audio_path)
         headers = {
@@ -359,7 +516,13 @@ class FunASRAdapter(ASRAdapter):
                 raise ASRError("Fun-ASR 任务等待超时")
             await asyncio.sleep(self.poll_interval)
 
-    async def _upload(self, client: httpx.AsyncClient, audio_path: str) -> str:
+    async def _upload(
+        self,
+        client: httpx.AsyncClient,
+        audio_path: str,
+        *,
+        object_name: Optional[str] = None,
+    ) -> str:
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
         response = await client.get(
             self.upload_policy_url,
@@ -371,7 +534,7 @@ class FunASRAdapter(ASRAdapter):
         required = ("upload_host", "upload_dir", "oss_access_key_id", "policy", "signature")
         if any(not data.get(key) for key in required):
             raise ASRError("Fun-ASR 上传凭证不完整")
-        filename = Path(audio_path).name
+        filename = object_name or Path(audio_path).name
         object_key = f"{data['upload_dir'].rstrip('/')}/{filename}"
         form = {
             "OSSAccessKeyId": data["oss_access_key_id"],

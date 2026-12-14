@@ -2,9 +2,8 @@
 
 from dataclasses import dataclass
 from .config import LLMConfig
-from .contracts import Summary, Translation, Polish, Restructure, SegmentOptimize, TextGenerator, ScriptMatcher
+from .contracts import Summary, Translation, Polish, Restructure, SegmentOptimize, TextGenerator
 from .runtime import LLMRuntime
-from .capabilities.capScriptMatch import ScriptMatchCapability
 from .capabilities.capSummary import SummaryCapability
 from .capabilities.capTranslation import TranslationCapability
 from .capabilities.capPolish import PolishCapability
@@ -13,7 +12,6 @@ from .capabilities.capSegmentOptimize import SegmentOptimizeCapability
 
 
 CAPABILITIES = {
-    "script_match": ScriptMatchCapability,
     "summary": SummaryCapability,
     "translation": TranslationCapability,
     "polish": PolishCapability,
@@ -25,7 +23,6 @@ CAPABILITIES = {
 @dataclass(frozen=True)
 class LLMCapabilities:
     runtime: TextGenerator
-    script_match: ScriptMatcher
     summary: Summary
     translation: Translation
     polish: Polish
@@ -33,7 +30,7 @@ class LLMCapabilities:
     segment_optimize: SegmentOptimize
 
 
-def create_capability(name: str, runtime: TextGenerator, config: LLMConfig) -> Summary | Translation | Polish | Restructure | SegmentOptimize | ScriptMatcher:
+def create_capability(name: str, runtime: TextGenerator, config: LLMConfig) -> Summary | Translation | Polish | Restructure | SegmentOptimize:
     try:
         factory = CAPABILITIES[name]
     except KeyError as error:
@@ -46,7 +43,6 @@ def create_capabilities(config: LLMConfig, cache_dir: str | None = None, *,
     runtime = runtime if runtime is not None else LLMRuntime(config, cache_dir)
     return LLMCapabilities(
         runtime,
-        create_capability("script_match", runtime, config),
         create_capability("summary", runtime, config),
         create_capability("translation", runtime, config),
         create_capability("polish", runtime, config),

@@ -126,7 +126,7 @@ def load_wav_16k_mono(audio_path: str) -> list[float]:
     is required; mp3/wav/m4a etc. all work.
     """
     from pydub import AudioSegment
-    from ..audio_splitter import get_ffmpeg_path
+    from ..ffmpeg import get_ffmpeg_path
 
     AudioSegment.converter = get_ffmpeg_path()
     seg = AudioSegment.from_file(audio_path)

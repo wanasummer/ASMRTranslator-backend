@@ -1,4 +1,4 @@
-"""Tests for modules.audio_handlers (post-TTS handler chain).
+"""Tests for modules.audio.handlers (post-TTS handler chain).
 
 Run from the project root:  python -m unittest tests.test_audio_handlers
 Offline — the detector, TTS adapter, and phantom DSP are all mocked; only the
@@ -15,7 +15,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from modules.audio_handlers import (
+from modules.audio.handlers import (
     AudioHandler,
     AudioHandlerChain,
     PhantomReverbHandler,
@@ -60,8 +60,8 @@ class TtsArtifactHandlerTest(unittest.TestCase):
             f.write(b"\xff\xf3" * 100)
         return {"index": idx, "text": "你好", "speaker": "遥", "tts_file": tts}
 
-    @mock.patch("modules.audio_handlers.detect_tts_artifact")
-    @mock.patch("modules.audio_handlers.get_tts_adapter")
+    @mock.patch("modules.audio.handlers.detect_tts_artifact")
+    @mock.patch("modules.audio.handlers.get_tts_adapter")
     def test_clean_does_not_regenerate(self, m_adapter, m_detect):
         m_detect.return_value = CLEAN
         with tempfile.TemporaryDirectory() as d:
@@ -70,8 +70,8 @@ class TtsArtifactHandlerTest(unittest.TestCase):
         self.assertEqual(seg["artifact"]["status"], "clean")
         m_adapter.return_value.synthesize_sync.assert_not_called()
 
-    @mock.patch("modules.audio_handlers.detect_tts_artifact")
-    @mock.patch("modules.audio_handlers.get_tts_adapter")
+    @mock.patch("modules.audio.handlers.detect_tts_artifact")
+    @mock.patch("modules.audio.handlers.get_tts_adapter")
     def test_flagged_regenerates_once_then_clean(self, m_adapter, m_detect):
         m_detect.side_effect = [FLAGGED, CLEAN]  # first bad, after-regenerate clean
         with tempfile.TemporaryDirectory() as d:
@@ -82,8 +82,8 @@ class TtsArtifactHandlerTest(unittest.TestCase):
         adapter.get_voice_for_speaker.assert_called_once_with("遥")
         adapter.synthesize_sync.assert_called_once()
 
-    @mock.patch("modules.audio_handlers.detect_tts_artifact")
-    @mock.patch("modules.audio_handlers.get_tts_adapter")
+    @mock.patch("modules.audio.handlers.detect_tts_artifact")
+    @mock.patch("modules.audio.handlers.get_tts_adapter")
     def test_flagged_segments_use_separate_adapters(self, m_adapter, m_detect):
         adapters = [mock.Mock(), mock.Mock()]
         m_adapter.side_effect = adapters
@@ -105,8 +105,8 @@ class TtsArtifactHandlerTest(unittest.TestCase):
         self.assertEqual([segment["artifact"]["status"] for segment in segments],
                          ["regenerated", "regenerated"])
 
-    @mock.patch("modules.audio_handlers.detect_tts_artifact")
-    @mock.patch("modules.audio_handlers.get_tts_adapter")
+    @mock.patch("modules.audio.handlers.detect_tts_artifact")
+    @mock.patch("modules.audio.handlers.get_tts_adapter")
     def test_regeneration_is_cached_and_preserves_original_tts(self, m_adapter, m_detect):
         m_detect.side_effect = [FLAGGED, CLEAN]
         with tempfile.TemporaryDirectory() as directory:
@@ -123,8 +123,8 @@ class TtsArtifactHandlerTest(unittest.TestCase):
             m_adapter.return_value.synthesize_sync.assert_called_once()
             self.assertEqual(m_detect.call_count, 2)
 
-    @mock.patch("modules.audio_handlers.detect_tts_artifact")
-    @mock.patch("modules.audio_handlers.get_tts_adapter")
+    @mock.patch("modules.audio.handlers.detect_tts_artifact")
+    @mock.patch("modules.audio.handlers.get_tts_adapter")
     def test_still_flagged_after_regenerate_is_accepted(self, m_adapter, m_detect):
         m_detect.side_effect = [FLAGGED, FLAGGED]  # still bad → accept + log
         with tempfile.TemporaryDirectory() as d:
@@ -133,16 +133,16 @@ class TtsArtifactHandlerTest(unittest.TestCase):
         self.assertEqual(seg["artifact"]["status"], "accepted_flagged")
         self.assertEqual(m_adapter.return_value.synthesize_sync.call_count, 1)
 
-    @mock.patch("modules.audio_handlers.detect_tts_artifact")
-    @mock.patch("modules.audio_handlers.get_tts_adapter")
+    @mock.patch("modules.audio.handlers.detect_tts_artifact")
+    @mock.patch("modules.audio.handlers.get_tts_adapter")
     def test_missing_file_skipped(self, m_adapter, m_detect):
         seg = {"index": 9, "tts_file": os.path.join("nope", "missing.mp3")}
         self._handler().process([seg], "/tmp", max_workers=1)
         self.assertEqual(seg["artifact"]["status"], "skipped")
         m_detect.assert_not_called()
 
-    @mock.patch("modules.audio_handlers.detect_tts_artifact")
-    @mock.patch("modules.audio_handlers.get_tts_adapter")
+    @mock.patch("modules.audio.handlers.detect_tts_artifact")
+    @mock.patch("modules.audio.handlers.get_tts_adapter")
     def test_detector_error_fails_fast(self, m_adapter, m_detect):
         m_detect.return_value = {"flagged": False, "error": "decode fail",
                                  "regions": [], "flags": set()}
@@ -160,7 +160,7 @@ class PhantomReverbHandlerTest(unittest.TestCase):
             f.write(b"\xff\xf3" * 100)
         return {"index": 0, "tts_file": tts}
 
-    @mock.patch("modules.audio_handlers.apply_phantom_dsp")
+    @mock.patch("modules.audio.handlers.apply_phantom_dsp")
     def test_processes_and_records_keys(self, m_dsp):
         with tempfile.TemporaryDirectory() as d:
             seg = self._seg(d)
@@ -171,7 +171,7 @@ class PhantomReverbHandlerTest(unittest.TestCase):
                          os.path.join(d, "phantom_dsp_0000.wav"))
         self.assertEqual(seg["tts_file"], seg["phantom_dsp_file"])
 
-    @mock.patch("modules.audio_handlers.apply_phantom_dsp")
+    @mock.patch("modules.audio.handlers.apply_phantom_dsp")
     def test_skips_when_dsp_is_fresh(self, m_dsp):
         with tempfile.TemporaryDirectory() as d:
             seg = self._seg(d)
@@ -182,7 +182,7 @@ class PhantomReverbHandlerTest(unittest.TestCase):
         m_dsp.assert_not_called()
         self.assertEqual(seg["tts_file"], dsp)
 
-    @mock.patch("modules.audio_handlers.apply_phantom_dsp")
+    @mock.patch("modules.audio.handlers.apply_phantom_dsp")
     def test_missing_tts_skipped(self, m_dsp):
         seg = {"index": 0, "tts_file": os.path.join("nope", "missing.mp3")}
         PhantomReverbHandler().process([seg], "/tmp", max_workers=1)

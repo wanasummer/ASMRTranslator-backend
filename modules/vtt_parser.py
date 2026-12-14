@@ -35,7 +35,6 @@ class VTTBlock:
     skip_tts: bool = False
     asr_slice: AsrSlice | None = None
     source_text: str = ""
-    cleaned_source_text: str = ""
     aligned_sentence: AlignmentMetadata | None = None
     translation_available: bool = False
     asr_boost_spans: tuple = field(default=(), compare=False)
@@ -46,7 +45,7 @@ class VTTBlock:
     # compatibility — the new pink-segment geometry carries the coverage instead.
     voice_start_ms: Optional[int] = None
     voice_end_ms: Optional[int] = None
-    # Pink-segment geometry (set by modules.pink_segments.attach_pink_geometry
+    # Pink-segment geometry (set by modules.audio.pink_segments.attach_pink_geometry
     # before the audio slicer runs): the continuous slice [pink_start, pink_end]
     # this block belongs to, the TTS trigger offset within it, and the max TTS
     # duration allowed before bleeding into the next slice. None until attached.

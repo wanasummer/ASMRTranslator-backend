@@ -27,7 +27,6 @@ class AsrBlock(Protocol):
     skip_tts: bool
     asr_slice: AsrSlice | None
     source_text: str
-    cleaned_source_text: str
     translation_available: bool
     aligned_sentence: object | None
 
