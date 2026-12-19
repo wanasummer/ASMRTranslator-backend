@@ -41,7 +41,10 @@ uv run python main.py "audio.mp3" `
 | --- | --- | --- |
 | `audio` | 可选 | 源音频路径（主流程必填） |
 | `vtt` | 可选 | 源字幕路径（支持 VTT / SRT / LRC；省略时进入 ASR 模式） |
-| `--output`, `-o` | 自动 | 存储与音频输出根目录（写入 `project.sqlite3`） |
+| `--output`, `-o` | 自动 | 音频与最终输出目录 |
+| `--cache-dir` | `None` | 可选：无状态文件缓存目录（`FileResultCache`），未提供时禁用缓存 |
+| `--no-cache` | `false` | 即使指定了 `--cache-dir` 也禁用缓存 |
+| `--artifacts-dir` | `None` | 可选：调试与审计文件输出目录；未指定时自动清理临时目录 |
 | `--tts-backend` | `edge-tts` | `subtitles-only` / `edge-tts` / `mimo-tts` / `fish-audio` / `minimax-tts` / `common-tts` |
 | `--tts-backend-kwargs` | `None` | TTS 引擎 JSON 配置字符串 |
 | `--tts-backend-kwargs-stdin` | `false` | 从 stdin 读取 TTS JSON 配置（推荐用于包含 manifest 或密钥的插件） |
@@ -96,10 +99,18 @@ uv run python main.py "audio.mp3" `
   "contractVersion": 2,
   "success": true,
   "outputMode": "tts-segments",
-  "files": {
-    "blocks": "debug/_parsed_vtt.json",
-    "log": "sqlite:...#/pipeline_20261219_220000.log"
-  },
+  "files": {},
+  "blocks": [
+    {
+      "index": 0,
+      "start_ms": 200,
+      "end_ms": 2100,
+      "speaker": "遥",
+      "text": "前辈，今天一起回家吧？",
+      "source_text": "先輩、今日は一緒に帰りましょうか？",
+      "skip_tts": false
+    }
+  ],
   "segments": [
     {
       "index": 0,
@@ -114,15 +125,19 @@ uv run python main.py "audio.mp3" `
       "speechFile": ".../chunk_0/01_segments/speech_0000.wav"
     }
   ],
-  "runResult": "sqlite:...#/run",
+  "referenceProfile": {
+    "policy": 1,
+    "processed": false
+  },
   "vadRealignmentSummary": null
 }
 ```
 
 当 `--tts-backend subtitles-only` 时：
 - `outputMode` 为 `"subtitles-only"`
-- `files` 含 `"finalVtt"` 与 `"log"`
-- `segments` 为空数组 `[]`
+- `files` 含 `"finalVtt"`（本地标准 UTF-8 WebVTT 文件路径）
+- `finalVttText` 直接内联返回完整 WebVTT 文本，调用方可自行入库或直接消费
+- `blocks` 返回序列化字幕块数组；`segments` 为空数组 `[]`
 
 下游混音器可直接消费 `segments` 中的 `ttsFile`、`startMs`、`endMs`、`text`、`skipTts` 与源音频进行混音与无损/标准双线路渲染。
 
@@ -241,13 +256,11 @@ print(result["output_mode"], len(result.get("segments", [])))
 
 ---
 
-## 6. SQLite 输出结构
+## 6. 输出目录与缓存布局
 
-所有非音频文档均保存在 `<output_dir>/project.sqlite3`（或桌面项目的 `<project>/generated/project.sqlite3`）：
+本后端**不使用 SQLite**，不产生 `project.sqlite3` 或任何 `sqlite:` 引用：
 
-- `documents`：`asr_subtitles/raw.vtt`、`llm_subtitles/final.vtt`（仅 `subtitles-only`）、`debug/_parsed_vtt.json`、`detect_output/*` 等逻辑文档
-- `cache_entries`：阶段级内容指纹缓存
-- `runs`：独立运行状态记录（本后端写入 `contractVersion: 2`，`outputMode` 为 `subtitles-only` 或 `tts-segments`）
-- `log_chunks`：结构化运行日志
-
-音频文件位于 `<output_dir>/chunk_0/01_segments/speech_XXXX.wav`（参考语音）与 `<output_dir>/chunk_0/02_tts/tts_XXXX.*`（合成语音）。
+- **音频输出**（`--output`）：仅在 TTS 模式下产生 `<output_dir>/chunk_0/01_segments/speech_XXXX.wav`（参考语音）与 `<output_dir>/chunk_0/02_tts/tts_XXXX.*`（合成语音）。`subtitles-only` 模式下仅写出 `llm_subtitles/final.vtt`（同时通过 `finalVttText` 内联返回）。
+- **ASR 临时切片**：始终在系统临时目录中生成并在转写完成后自动删除，不残留 `asr_slices/`。
+- **可选缓存目录**（`--cache-dir`）：按 `<cache_dir>/<namespace>/<sha256>.json` 原子存储阶段断点缓存（UVR、ASR、LLM、TTS 合成与劣化检测）。
+- **可选审计目录**（`--artifacts-dir`）：仅显式指定时写入 VAD、ASR、Detect、LLM 请求审计与 `decisions.json`。

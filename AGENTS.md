@@ -81,9 +81,16 @@ This file governs the Python backend rooted at `main.py`, including `modules/`,
   `modules/asr/atomic.py`, `modules/subtitle_processing/atomic.py`,
   `modules/tts/atomic.py`, and `modules/tts/voice_admin.py`.
 - The main pipeline emits `[PIPELINE_RESULT]` with `contractVersion: 2` and
-  `outputMode` in `{"subtitles-only", "tts-segments"}`. Downstream callers
-  (such as the desktop Rust runtime) consume the serialized `segments` and
-  `debug/_parsed_vtt.json` to perform final audio rendering.
+  `outputMode` in `{"subtitles-only", "tts-segments"}`. It returns `blocks`,
+  `segments`, `referenceProfile` (and `finalVttText` for `subtitles-only`)
+  inline without SQLite URIs or desktop `runs` records.
+- Do NOT introduce `sqlite3`, `project.sqlite3`, or desktop schema ownership
+  into the Python backend. `modules/storage.py` provides pure stdlib atomic
+  UTF-8/binary filesystem helpers only, and `modules/task_cache.py` provides
+  `FileResultCache` / `NullResultCache` controlled by `--cache-dir` /
+  `--no-cache`. Keep temporary ASR slice directories inside
+  `tempfile.TemporaryDirectory` so they auto-clean after transcription, and
+  write debug/audit documents only when `--artifacts-dir` is explicitly passed.
 - Keep leaf FFmpeg/FFprobe discovery and duration probing in stdlib-only
   `modules/ffmpeg.py`.
 - Keep domain implementations consolidated in their owning packages:
@@ -112,10 +119,10 @@ This file governs the Python backend rooted at `main.py`, including `modules/`,
 
 ## Diagnostics and Failure Behavior
 
-- Persist project-generated non-audio data in one project SQLite database using
-  `modules/storage.py` and the shared `storage_schema.sql`. Audio remains on disk.
-  Do not introduce JSON/VTT/log sidecars, legacy-file fallbacks, or SQL in pipeline
-  orchestration. Include the SQL resource explicitly in the Nuitka package.
+- Keep the Python backend stateless regarding database persistence: write all
+  logs to stdout/stderr, keep caches strictly in `--cache-dir` (or disabled
+  with `--no-cache`), and avoid leaving temporary debug/slice directories in
+  caller output directories unless `--artifacts-dir` is passed.
 
 - Save raw inputs before transforming them. Save optimized/transformed artifacts and
   structured audit documents in the same project database when a transformation

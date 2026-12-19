@@ -104,13 +104,12 @@ flowchart LR
 
 ## 存储与配置
 
-所有生成的非音频数据统一保存在单一 SQLite 数据库中（共享 `modules/storage_schema.sql`）：
+本后端**完全无 SQLite 依赖**，不创建 `project.sqlite3`，不返回 `sqlite:` 私有 URI，也不扫描桌面端 `~/.asmrts` 或 `%APPDATA%/ASMRTranstor/plugins.json`：
 
-- 桌面端项目使用 `<项目>/generated/project.sqlite3`。
-- 独立 CLI 以 `--output` 目录作为存储根（写入 `project.sqlite3`）。
-- 产物引用格式为 `sqlite:<编码后的数据库路径>#<scope>/<key>`，而非本地 JSON/VTT 文件路径。
-- 后端**不**再自动扫描 `~/.asmrts` 或桌面端 `%APPDATA%/ASMRTranstor/plugins.json`；所有运行配置均通过 CLI 参数、JSON stdin 或环境变量显式传入。
-- 后端**不包含**任何远程错误上报/遥测逻辑；日志仅写入任务 SQLite `log_chunks` 表与标准输出。
+- 阶段断点缓存（UVR / ASR / LLM / TTS / 劣化检测）通过 `--cache-dir <dir>` 启用（基于原子 JSON 文件的 `FileResultCache`）；传 `--no-cache` 或不传时禁用缓存。
+- 调试/审计文档（`vad_output/`、`asr_subtitles/`、`detect_output/`、`llm_subtitles/decisions.json` 等）仅在显式传入 `--artifacts-dir <dir>` 时落盘；未传入时使用临时目录并在任务结束后自动删除。
+- ASR 切片 WAV（`asr_slices` / `shared_chunks`）始终在临时目录中生成并在转写结束后自动清理。
+- 所有配置均通过 CLI 参数、JSON stdin 或环境变量显式传入；运行日志直接输出到 stdout/stderr。
 
 ## 开发与打包
 
