@@ -63,6 +63,7 @@ def _joint_cache_signature(config: DetectConfig) -> dict:
     settings.pop("asr_boost", None)
     settings.pop("asr_backend", None)
     settings.pop("asr_boost_padding_ms", None)
+    settings.pop("vad_worker_root", None)
     signature = {"pipeline": "joint-vad", "version": 1, "settings": settings}
     if config.atom_detector == "asmr-vad":
         from ..vad.factory import resolve_vad_config

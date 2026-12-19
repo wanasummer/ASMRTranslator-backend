@@ -42,8 +42,15 @@ class ASMRVadAtomDetector:
         from .contracts import DetectConfig
         config = config if config is not None else DetectConfig()
         self.audio_path = audio_path
-        self.engine = ASMRPluginVAD({"threshold": config.vad_threshold, "purpose": "detect"},
-                                    client=client, policy=policy)
+        self.engine = ASMRPluginVAD(
+            {
+                "threshold": config.vad_threshold,
+                "purpose": "detect",
+                "worker_root": getattr(config, "vad_worker_root", None),
+            },
+            client=client,
+            policy=policy,
+        )
 
     def detect(self, parent, threshold_ms):
         start, end = parent.speech_start_ms, parent.speech_end_ms

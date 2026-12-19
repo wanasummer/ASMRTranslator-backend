@@ -14,10 +14,8 @@ from ..service_discovery import (
     bearer_headers,
     config_text,
     has_ready_plugin,
-    load_installed_plugins,
     normalize_config_aliases,
     raise_for_probe_status as _raise_for_probe_status,
-    read_asmrts_entries,
 )
 from .base import TTSAdapter
 
@@ -102,7 +100,7 @@ class TTSProviderSpec:
 
 
 def normalize_tts_config(raw: Mapping[str, Any]) -> dict[str, Any]:
-    """Normalize `.asmrts`, camelCase, and snake_case TTS config keys."""
+    """Normalize camelCase and snake_case TTS config keys."""
     normalized = normalize_config_aliases(raw, _CONFIG_ALIASES)
     for json_key in ("common_tts_manifest", "common_tts_parameters"):
         val = normalized.get(json_key)
@@ -116,17 +114,6 @@ def normalize_tts_config(raw: Mapping[str, Any]) -> dict[str, Any]:
             else:
                 normalized[json_key] = {}
     return normalized
-
-
-def load_tts_user_config_mapping(
-    config: Optional[Mapping[str, Any]] = None,
-    *,
-    env_path: Optional[Path] = None,
-) -> dict[str, Any]:
-    """Build a normalized TTS config dictionary from caller input or `~/.asmrts` + env."""
-    if config is not None:
-        return normalize_tts_config(config)
-    return normalize_tts_config(read_asmrts_entries(_CONFIG_ALIASES, env_path=env_path))
 
 
 def raise_for_probe_status(response: httpx.Response, label: str) -> None:
@@ -169,8 +156,6 @@ __all__ = [
     "bearer_headers",
     "config_text",
     "has_ready_plugin",
-    "load_installed_plugins",
-    "load_tts_user_config_mapping",
     "normalize_tts_config",
     "raise_for_probe_status",
 ]

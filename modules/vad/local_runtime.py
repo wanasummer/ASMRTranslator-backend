@@ -23,17 +23,13 @@ class LocalVADInstallation:
     python: Path
 
 
-def discover_local_vad(registry_path: Path | None = None) -> LocalVADInstallation:
-    if registry_path is None:
-        app_data = os.environ.get("APPDATA")
-        if not app_data:
-            raise AnalysisPluginError("无法定位本地 ASMR VAD，请通过插件安装器安装")
-        registry_path = Path(app_data) / "ASMRTranstor/plugins.json"
+def discover_local_vad(worker_root: str | Path | None = None) -> LocalVADInstallation:
+    """Validate and resolve an explicitly supplied local ASMR VAD installation."""
+    raw_root = worker_root if worker_root is not None else os.environ.get("ASMR_VAD_WORKER_ROOT", "").strip()
+    if not raw_root:
+        raise AnalysisPluginError("未指定本地 ASMR VAD 目录，请通过 --vad-worker-root 或 ASMR_VAD_WORKER_ROOT 显式传入")
     try:
-        registry = json.loads(registry_path.read_text(encoding="utf-8-sig"))
-        plugin = next(item for item in registry["plugins"].values()
-                      if item.get("id") == "asmr-vad" and item.get("enabled"))
-        root = Path(plugin["path"])
+        root = Path(raw_root)
         if not root.is_absolute():
             raise ValueError("Installation path must be absolute")
         manifest = json.loads((root / "plugin-manifest.json").read_text(encoding="utf-8-sig"))
@@ -57,8 +53,8 @@ def discover_local_vad(registry_path: Path | None = None) -> LocalVADInstallatio
         if not python.is_file():
             raise ValueError("插件 Python 环境缺失")
         return LocalVADInstallation(root, python)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration) as error:
-        raise AnalysisPluginError(f"本地 ASMR VAD 不可用，请安装或修复插件：{error}") from error
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise AnalysisPluginError(f"本地 ASMR VAD 不可用，请检查插件目录或重新安装：{error}") from error
 
 
 def worker_environment() -> dict[str, str]:
@@ -98,8 +94,9 @@ def _read_responses(stream, responses):
 class LocalVADClient:
     """One lazy worker per adapter; repeated crops reuse the loaded model."""
 
-    def __init__(self, *, installation=None):
+    def __init__(self, *, installation=None, worker_root: str | Path | None = None):
         self.installation = installation
+        self.worker_root = worker_root
         self._process = None
         self._cleanup = None
         self._responses = None
@@ -111,7 +108,7 @@ class LocalVADClient:
         self._process = self._cleanup = self._responses = None
 
     def _start(self):
-        installation = self.installation or discover_local_vad()
+        installation = self.installation or discover_local_vad(self.worker_root)
         self._process = subprocess.Popen(
             [str(installation.python), "-I", "-X", "utf8", "-u", str(installation.root / "local_worker.py")],
             cwd=installation.root, env=worker_environment(), stdin=subprocess.PIPE,
@@ -155,8 +152,8 @@ class LocalVADClient:
         return body, duration
 
 
-def check_local_vad():
-    client = LocalVADClient()
+def check_local_vad(worker_root: str | Path | None = None):
+    client = LocalVADClient(worker_root=worker_root)
     try:
         client.call("check")
     finally:

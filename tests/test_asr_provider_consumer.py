@@ -23,7 +23,6 @@ from modules.asr import (
     supports_asr_boost,
 )
 from modules.asr.consumer import _PROVIDER_REGISTRY
-from modules.asr.provider import load_user_config_mapping
 
 
 class _DummyASRAdapter(ASRAdapter):
@@ -86,19 +85,12 @@ class ASRProviderConsumerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(configured["common-asr"].config_source, "plugin")
         self.assertFalse(configured["moss-transcribe-diarize"].available)
 
-    def test_asmrts_uppercase_env_keys_map_into_discovery(self):
-        with tempfile.TemporaryDirectory() as directory:
-            env_file = Path(directory) / ".asmrts"
-            env_file.write_text('ASR_API_KEY="from-file"\nASR_ENGINE=fish-asr\n', encoding="utf-8")
-            with patch.dict("os.environ", {"DEEPSEEK_ASR_API_KEY": "from-env"}, clear=False):
-                mapping = load_user_config_mapping(env_path=env_file)
+    def test_discovery_without_arguments_does_not_scan_desktop_files(self):
         providers = {
             item.id: item
-            for item in list_available_asr_providers(config=mapping, plugins=[])
+            for item in list_available_asr_providers()
         }
-        self.assertTrue(providers["fish-asr"].available)
-        self.assertTrue(providers["deepseek-asr"].available)
-        self.assertFalse(providers["mimo-asr"].available)
+        self.assertTrue(all(not item.available for item in providers.values()))
 
     def test_custom_asr_provider_registration_and_boost_query(self):
         called = AsyncMock()
@@ -142,25 +134,24 @@ class ASRProviderConsumerTests(unittest.IsolatedAsyncioTestCase):
         finally:
             _PROVIDER_REGISTRY.pop("custom-probe-asr", None)
 
-    def test_cli_list_asr_providers_outputs_valid_json(self):
+    def test_cli_capabilities_outputs_registered_engines_json(self):
         import main as app_main
 
         stdout = io.StringIO()
-        payload = json.dumps({
-            "config": {"asrApiKey": "fish-cli-key"},
-            "plugins": [],
-        })
-        with patch.dict(os.environ), \
-             patch.object(sys, "argv", ["main.py", "--list-asr-providers"]), \
-             patch.object(sys, "stdin", io.StringIO(payload)), \
-             patch.object(sys.stdin, "isatty", return_value=False, create=True), \
+        with patch.object(sys, "argv", ["main.py", "--capabilities"]), \
              contextlib.redirect_stdout(stdout):
             with self.assertRaises(SystemExit) as exited:
                 app_main.main()
         self.assertEqual(exited.exception.code, 0)
-        items = {entry["id"]: entry for entry in json.loads(stdout.getvalue())}
-        self.assertTrue(items["fish-asr"]["available"])
-        self.assertFalse(items["mimo-asr"]["available"])
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["contractVersion"], 1)
+        asr_ids = {entry["id"] for entry in payload["asr"]}
+        self.assertIn("fish-asr", asr_ids)
+        self.assertIn("moss-transcribe-diarize", asr_ids)
+        self.assertIn("fsmn-vad", payload["vad"])
+        self.assertIn("asmr-vad", payload["vad"])
+        self.assertIn("joint-vad", payload["detect"])
+        self.assertIn("segment_optimize", payload["llm"])
 
 
 if __name__ == "__main__":

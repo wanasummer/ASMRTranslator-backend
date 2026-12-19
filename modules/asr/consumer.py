@@ -10,8 +10,6 @@ from .provider import (
     ASRProviderInfo,
     ASRProviderSpec,
     config_text,
-    load_installed_plugins,
-    load_user_config_mapping,
     normalize_asr_config,
 )
 
@@ -68,10 +66,10 @@ def list_available_asr_providers(
     config: Optional[Mapping[str, Any]] = None,
     plugins: Optional[Sequence[Mapping[str, Any]]] = None,
 ) -> list[ASRProviderInfo]:
-    """Evaluate all registered ASR providers against config and discovered plugins."""
+    """Evaluate registered ASR providers against explicitly supplied config and plugins."""
     _ensure_providers()
-    resolved_config = load_user_config_mapping(config)
-    resolved_plugins = list(plugins) if plugins is not None else load_installed_plugins()
+    resolved_config = normalize_asr_config(config or {})
+    resolved_plugins = list(plugins or ())
     items: list[ASRProviderInfo] = []
     for spec in _PROVIDER_REGISTRY.values():
         if not spec.selectable:

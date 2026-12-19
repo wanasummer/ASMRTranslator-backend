@@ -85,26 +85,18 @@ class TTSProviderConsumerTests(unittest.TestCase):
         self.assertEqual(prepare_text_for_adapter(mm28, "[whispering] 哈哈哈(laughs)"), "哈哈哈(laughs)")
         self.assertEqual(prepare_text_for_adapter(mm26, "[whispering] 哈哈哈(laughs)"), "哈哈哈")
 
-    def test_cli_list_tts_providers_outputs_valid_json(self):
+    def test_cli_capabilities_includes_tts_providers(self):
         import main as app_main
 
         stdout = io.StringIO()
-        payload = json.dumps({
-            "config": {"minimaxApiKey": "mm-key"},
-            "plugins": [],
-        })
-        with patch.dict(os.environ), \
-             patch.object(sys, "argv", ["main.py", "--list-tts-providers"]), \
-             patch.object(sys, "stdin", io.StringIO(payload)), \
-             patch.object(sys.stdin, "isatty", return_value=False, create=True), \
+        with patch.object(sys, "argv", ["main.py", "--capabilities"]), \
              contextlib.redirect_stdout(stdout):
             with self.assertRaises(SystemExit) as exited:
                 app_main.main()
         self.assertEqual(exited.exception.code, 0)
-        items = {entry["id"]: entry for entry in json.loads(stdout.getvalue())}
-        self.assertTrue(items["edge-tts"]["available"])
-        self.assertTrue(items["minimax-tts"]["available"])
-        self.assertFalse(items["fish-audio"]["available"])
+        payload = json.loads(stdout.getvalue())
+        ids = {entry["id"] for entry in payload["tts"]}
+        self.assertTrue({"subtitles-only", "edge-tts", "fish-audio", "minimax-tts", "common-tts"}.issubset(ids))
 
 
 if __name__ == "__main__":

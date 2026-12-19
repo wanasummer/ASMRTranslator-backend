@@ -12,8 +12,6 @@ from .provider import (
     TTSProviderInfo,
     TTSProviderSpec,
     config_text,
-    load_installed_plugins,
-    load_tts_user_config_mapping,
     normalize_tts_config,
 )
 
@@ -65,10 +63,10 @@ def list_available_tts_providers(
     config: Optional[Mapping[str, Any]] = None,
     plugins: Optional[Sequence[Mapping[str, Any]]] = None,
 ) -> list[TTSProviderInfo]:
-    """Evaluate all registered TTS providers against config and discovered plugins."""
+    """Evaluate registered TTS providers against explicitly supplied config and plugins."""
     _ensure_providers()
-    resolved_config = load_tts_user_config_mapping(config)
-    resolved_plugins = list(plugins) if plugins is not None else load_installed_plugins()
+    resolved_config = normalize_tts_config(config or {})
+    resolved_plugins = list(plugins or ())
     items: list[TTSProviderInfo] = []
     for spec in _PROVIDER_REGISTRY.values():
         available, config_source, missing = spec.evaluate_availability(resolved_config, resolved_plugins)

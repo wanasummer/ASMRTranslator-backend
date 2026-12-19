@@ -201,7 +201,8 @@ async def _check_analysis(config, *, service, api_version, key, default):
 
 async def _check_vad(config):
     from .vad.local_runtime import check_local_vad
-    await asyncio.to_thread(check_local_vad)
+    worker_root = _text(config, "vad_worker_root") or None
+    await asyncio.to_thread(check_local_vad, worker_root)
 
 
 async def _check_alignment(config):

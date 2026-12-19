@@ -36,28 +36,32 @@ class LocalVADTests(unittest.TestCase):
             "id": "asmr-vad", "path": str(root), "enabled": True, "port": 0}}}), encoding="utf-8")
         return root, python, registry
 
-    def test_registry_survives_restart_without_manager_or_port(self):
+    def test_explicit_worker_root_validates_installation(self):
         with tempfile.TemporaryDirectory(prefix="VAD 安装 ") as directory:
-            root, python, registry = self.installation(directory)
+            root, python, _registry = self.installation(directory)
             for _ in range(2):
-                self.assertEqual(discover_local_vad(registry), LocalVADInstallation(root, python))
+                self.assertEqual(discover_local_vad(root), LocalVADInstallation(root, python))
+            with patch.dict(os.environ, {"ASMR_VAD_WORKER_ROOT": str(root)}, clear=False):
+                self.assertEqual(discover_local_vad(), LocalVADInstallation(root, python))
             (root / "source/model/model.onnx").unlink()
             with self.assertRaisesRegex(AnalysisPluginError, "文件缺失"):
-                discover_local_vad(registry)
+                discover_local_vad(root)
 
-    def test_incomplete_disabled_and_untrusted_environment_are_rejected(self):
+    def test_missing_incomplete_and_untrusted_environment_are_rejected(self):
+        with patch.dict(os.environ, {"ASMR_VAD_WORKER_ROOT": ""}, clear=False):
+            with self.assertRaisesRegex(AnalysisPluginError, "未指定本地 ASMR VAD 目录"):
+                discover_local_vad()
         with tempfile.TemporaryDirectory() as directory:
-            root, python, registry = self.installation(directory)
+            root, python, _registry = self.installation(directory)
             python.unlink()
             with self.assertRaisesRegex(AnalysisPluginError, "环境缺失"):
-                discover_local_vad(registry)
+                discover_local_vad(root)
             python.touch()
             (root / ".python-environment").write_text("../../outside")
             with self.assertRaisesRegex(AnalysisPluginError, "引用无效"):
-                discover_local_vad(registry)
-            registry.write_text('{"plugins": {}}')
+                discover_local_vad(root)
             with self.assertRaises(AnalysisPluginError):
-                discover_local_vad(registry)
+                discover_local_vad("relative/path")
 
     def test_worker_reuses_model_process_closes_and_recovers_after_exit(self):
         with tempfile.TemporaryDirectory(prefix="VAD worker ") as directory:
@@ -105,9 +109,9 @@ class LocalPreflightTests(unittest.IsolatedAsyncioTestCase):
     async def test_local_check_does_not_contact_http(self):
         with patch("modules.vad.local_runtime.check_local_vad") as check, patch(
                 "modules.preflight.async_client", side_effect=AssertionError("HTTP called")):
-            result = await preflight.run_preflight_check("vad", {})
+            result = await preflight.run_preflight_check("vad", {"vad_worker_root": "C:/vad"})
             self.assertTrue(result.success, result.message)
-            check.assert_called_once()
+            check.assert_called_once_with("C:/vad")
         with patch("modules.vad.local_runtime.check_local_vad", side_effect=AnalysisPluginError("模型缺失")):
             result = await preflight.run_preflight_check("vad", {})
             self.assertFalse(result.success)

@@ -209,6 +209,7 @@ def run_pipeline_with_config(
                 print_progress("prepare", "正在进行人声分离", 1, 1)
             asr_cache_key = None
             if not vtt_path and os.path.isfile(audio_path):
+                vad_cache_cfg = {k: v for k, v in config.vad_cfg.items() if k != "worker_root"}
                 asr_cache_key = cache_key({
                     "stage_contract_version": 9,
                     "analysis_audio": analysis_audio.identity,
@@ -216,7 +217,7 @@ def run_pipeline_with_config(
                     "backend": config.asr_backend,
                     "settings": public_settings(config.asr_kwargs),
                     "detect": detect_cache_signature(detect_config) if detect_enabled else None,
-                    "vad": config.vad_cfg,
+                    "vad": vad_cache_cfg,
                 })
 
             cached_asr = asr_artifacts.load_cached_asr_with_meta(output_dir, config.asr_kwargs, asr_cache_key) if not vtt_path else None
@@ -506,6 +507,7 @@ def run_pipeline(
     vad_backend: str = "fsmn-vad",
     vad_endpoint: str = "http://127.0.0.1:8006",
     vad_threshold: float = 0.5,
+    vad_worker_root: str | None = None,
     sentence_detector: str = "mecab-japanese",
     detect_enabled: Optional[bool] = None,
     asr_boost_enabled: bool = True,
@@ -532,6 +534,7 @@ def run_pipeline(
         "backend": vad_backend,
         "endpoint": vad_endpoint,
         "threshold": vad_threshold,
+        **({"worker_root": vad_worker_root} if vad_worker_root else {}),
         "max_end_silence_time": vad_max_end_silence_time,
         "max_single_segment_time": vad_max_single_segment_time,
         "min_sec": vad_min_sec,
@@ -548,6 +551,7 @@ def run_pipeline(
         atom_detector=atom_detector_for_backend(vad_backend),
         vad_endpoint=vad_endpoint,
         vad_threshold=vad_threshold,
+        vad_worker_root=vad_worker_root,
         sentence_detector=sentence_detector,
         moss_recalibrate=moss_recalibrate,
         moss_endpoint=(asr_kwargs or {}).get("endpoint"),

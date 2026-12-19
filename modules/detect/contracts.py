@@ -167,6 +167,7 @@ class DetectConfig:
     qwen_endpoint: str = "http://127.0.0.1:8007"
     vad_endpoint: str = "http://127.0.0.1:8006"
     vad_threshold: float = 0.5
+    vad_worker_root: str | None = None
     atom_detector: str = "native-vad"
     duration_estimator: str = "japanese-mora"
     region_partitioner: str = "joint-dynamic-programming"

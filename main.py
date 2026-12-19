@@ -134,10 +134,8 @@ Examples:
                              "(default: +0Hz). Only Edge TTS supports pitch.")
     parser.add_argument("--list-tts-voices", action="store_true",
                         help="Print the available voices for --tts-backend as JSON and exit")
-    parser.add_argument("--list-asr-providers", action="store_true",
-                        help="Print available ASR providers recognized from .asmrts/plugins as JSON and exit")
-    parser.add_argument("--list-tts-providers", action="store_true",
-                        help="Print available TTS providers recognized from .asmrts/plugins as JSON and exit")
+    parser.add_argument("--capabilities", action="store_true",
+                        help="Print static registered backend capabilities (ASR/TTS/VAD/detect/LLM) as JSON and exit")
     parser.add_argument("--check-vad-runtime", action="store_true",
                         help=argparse.SUPPRESS)
     parser.add_argument("--check-japanese-runtime", action="store_true",
@@ -283,6 +281,8 @@ Examples:
     parser.add_argument("--vad-backend", choices=["fsmn-vad", "asmr-vad"], default="fsmn-vad")
     parser.add_argument("--vad-endpoint", default="http://127.0.0.1:8006")
     parser.add_argument("--vad-threshold", type=float, default=0.5)
+    parser.add_argument("--vad-worker-root", default=None,
+                        help="Explicit installation directory for the local asmr-vad plugin worker")
     parser.add_argument("--sentence-detector", type=str, default="mecab-japanese",
                         help="Detect-stage Japanese sentence detector (default: mecab-japanese)")
     parser.add_argument("--no-vad", action="store_true",
@@ -431,24 +431,40 @@ def main():
         print(json.dumps(diagnostic, ensure_ascii=False))
         sys.exit(0 if diagnostic["available"] else 1)
 
-    if args.list_asr_providers or args.list_tts_providers:
-        input_payload: dict = {}
-        if not sys.stdin.isatty():
-            raw_stdin = sys.stdin.read().strip()
-            if raw_stdin:
-                parsed = json.loads(raw_stdin)
-                if not isinstance(parsed, dict):
-                    parser.error("provider 发现请求必须是 JSON 对象")
-                input_payload = parsed
-        cfg_override = input_payload.get("config")
-        plugins_override = input_payload.get("plugins")
-        if args.list_asr_providers:
-            from modules.asr import list_available_asr_providers
-            providers = [p.to_dict() for p in list_available_asr_providers(cfg_override, plugins_override)]
-        else:
-            from modules.tts import list_available_tts_providers
-            providers = [p.to_dict() for p in list_available_tts_providers(cfg_override, plugins_override)]
-        print(json.dumps(providers, ensure_ascii=False, separators=(",", ":")), flush=True)
+    if args.capabilities:
+        from modules.asr.consumer import list_asr_provider_specs
+        from modules.detect.factory import STAGE_FACTORIES
+        from modules.llm.factory import CAPABILITIES as LLM_CAPABILITIES
+        from modules.tts.consumer import list_tts_provider_specs
+        from modules.vad.factory import VAD_ADAPTERS
+
+        payload = {
+            "contractVersion": 1,
+            "asr": [
+                {
+                    "id": spec.id,
+                    "label": spec.label,
+                    "kind": spec.kind,
+                    "supportsAsrBoost": spec.supports_asr_boost,
+                    "pluginApiVersion": spec.plugin_api_version,
+                }
+                for spec in list_asr_provider_specs()
+            ],
+            "tts": [
+                {
+                    "id": spec.id,
+                    "label": spec.label,
+                    "kind": spec.kind,
+                    "supportsVoiceCatalog": spec.supports_voice_catalog,
+                    "pluginApiVersion": spec.plugin_api_version,
+                }
+                for spec in list_tts_provider_specs()
+            ],
+            "vad": list(VAD_ADAPTERS.keys()),
+            "detect": list(STAGE_FACTORIES.keys()),
+            "llm": sorted(LLM_CAPABILITIES.keys()),
+        }
+        print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), flush=True)
         sys.exit(0)
 
     from modules.tts.voice_admin import try_dispatch_voice_cli
@@ -564,6 +580,7 @@ def main():
         vad_backend=args.vad_backend,
         vad_endpoint=args.vad_endpoint,
         vad_threshold=args.vad_threshold,
+        vad_worker_root=args.vad_worker_root,
         sentence_detector=args.sentence_detector,
         vad_max_end_silence_time=args.vad_max_end_silence_time,
         vad_max_single_segment_time=args.vad_max_single_segment_time,

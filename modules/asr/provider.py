@@ -15,11 +15,9 @@ from ..service_discovery import (
     config_text,
     has_ready_plugin,
     has_valid_port,
-    load_installed_plugins,
     normalize_config_aliases,
     parse_port,
     raise_for_probe_status as _raise_for_probe_status,
-    read_asmrts_entries,
 )
 from .base import ASRAdapter
 
@@ -91,19 +89,8 @@ class ASRProviderSpec:
 
 
 def normalize_asr_config(raw: Mapping[str, Any]) -> dict[str, Any]:
-    """Normalize `.asmrts`, camelCase, and snake_case ASR config keys."""
+    """Normalize camelCase and snake_case ASR config keys."""
     return normalize_config_aliases(raw, _CONFIG_ALIASES)
-
-
-def load_user_config_mapping(
-    config: Optional[Mapping[str, Any]] = None,
-    *,
-    env_path: Optional[Path] = None,
-) -> dict[str, Any]:
-    """Build a normalized config dictionary from caller input or `~/.asmrts` + env."""
-    if config is not None:
-        return normalize_asr_config(config)
-    return normalize_asr_config(read_asmrts_entries(_CONFIG_ALIASES, env_path=env_path))
 
 
 def config_port(config: Mapping[str, Any], key: str) -> int:
@@ -131,8 +118,6 @@ __all__ = [
     "config_text",
     "has_ready_plugin",
     "has_valid_port",
-    "load_installed_plugins",
-    "load_user_config_mapping",
     "normalize_asr_config",
     "raise_for_probe_status",
 ]
