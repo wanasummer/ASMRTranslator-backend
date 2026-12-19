@@ -66,20 +66,33 @@ This file governs the Python backend rooted at `main.py`, including `modules/`,
   separate rule-based text cleaning layer or implicit TTS emotion-tag prompt
   injection.
 - The desktop Rust runtime owns studio arrangement drafts, SQLite persistence,
-  edit orchestration, audio planning, and rendering. Keep Python sidecar operations
-  stateless for studio edits. Use `--recognize-segment` for ASR, `--subtitle-llm`
-  for subtitle operations, `--synthesize-segment` for TTS, and `--voice-admin`
-  for TTS voice catalog/lifecycle management. Pass inputs and
-  results through the JSON protocols implemented by `modules/asr/atomic.py`,
-  `modules/subtitle_processing/atomic.py`, `modules/tts/atomic.py`, and
-  `modules/tts/voice_admin.py`.
+  edit orchestration, script import/versioning (TXT/MD/DOCX), audio metadata
+  read/write (`id3` + `ffprobe`/`ffmpeg`), main audio mixdown/DSP (standard 24 kHz
+  and in-pipeline lossless high-quality dual paths), and direct-copy exports.
+  Keep Python strictly as a standalone AI/NLP/TTS backend with zero `pydub`,
+  `mutagen`, telemetry upload, or hardcoded desktop plugin registry scanning.
+  Pass desktop plugin paths explicitly via `--vad-worker-root` (or
+  `ASMR_VAD_WORKER_ROOT`) and script files via `--script-path`.
+  Keep Python sidecar operations stateless for studio edits. Use
+  `--recognize-segment` for ASR, `--subtitle-llm` for subtitle operations,
+  `--synthesize-segment` for TTS, `--voice-admin` for TTS voice
+  catalog/lifecycle management, and `--capabilities` to discover registered
+  engines. Pass inputs and results through the JSON protocols implemented by
+  `modules/asr/atomic.py`, `modules/subtitle_processing/atomic.py`,
+  `modules/tts/atomic.py`, and `modules/tts/voice_admin.py`.
+- The main pipeline emits `[PIPELINE_RESULT]` with `contractVersion: 2` and
+  `outputMode` in `{"subtitles-only", "tts-segments"}`. Downstream callers
+  (such as the desktop Rust runtime) consume the serialized `segments` and
+  `debug/_parsed_vtt.json` to perform final audio rendering.
 - Keep leaf FFmpeg/FFprobe discovery and duration probing in stdlib-only
   `modules/ffmpeg.py`.
 - Keep domain implementations consolidated in their owning packages:
-  `modules/asr/` (with `AsrStage` and `SlicedDocumentASRAdapter`), `modules/audio/`
-  (with typed contracts in `modules/audio/contracts.py` and `AudioDubbingStage`
-  mix strategies in `modules/audio/stage.py`), and `modules/tts/` (with stateless
-  voice administration routed through `modules/tts/voice_admin.py`).
+  `modules/asr/` (with `AsrStage` and `SlicedDocumentASRAdapter`),
+  `modules/audio/` (UVR vocal-separation analysis preprocessing only via
+  `AnalysisAudio` / `AudioPreprocessor`), `modules/detect/`, `modules/llm/`,
+  `modules/subtitle_processing/`, and `modules/tts/` (with `extract_tts_references`,
+  `run_tts_artifact_check`, and stateless voice administration routed through
+  `modules/tts/voice_admin.py`).
 
 - Keep public contracts typed and explicit. Use dataclasses, TypedDicts, Protocols,
   or abstract base classes where they make boundaries clearer.
