@@ -38,7 +38,6 @@ def _slices():
 class EnhanceTest(unittest.TestCase):
 
     def test_content_policy_error_is_logged_and_still_stops_conversion(self):
-        from modules.error_reporter import build_error_report
         marker = 'diagnostic-tail-marker'
         body = json.dumps({'error': {'message': '当前请求无权执行', 'type': 'content_policy_violation', 'code': None}, 'api_key': 'echoed-secret', 'extra': 'x' * 700 + marker}, ensure_ascii=False)
         response = _FakeResponse(403, json.loads(body), body)
@@ -63,17 +62,6 @@ class EnhanceTest(unittest.TestCase):
         self.assertIn(marker, record['response_body'])
         for secret in ('echoed-secret', 'url-password', 'url-secret', 'must-not-log', 'sk-test'):
             self.assertNotIn(secret, log)
-        import tempfile
-        from pathlib import Path
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'pipeline.log'
-            from modules.storage import DatabaseLog
-            with DatabaseLog(path) as stream:
-                stream.write(log)
-                error.log_path = stream.name
-            report = build_error_report(error, '', environ={})
-        self.assertIn(marker, report)
-        self.assertIn('request-123', report)
 
     def test_403_access_error_and_401_auth_error_are_distinct(self):
         for status, body, expected in [(403, '{"error":{"message":"access denied"}}', 'LLM_ACCESS_DENIED'), (401, '{"error":{"message":"invalid key"}}', 'LLM_AUTH_INVALID')]:

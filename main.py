@@ -55,7 +55,6 @@ from modules.asr.factory import get_available_asr_backends
 from modules.tts.consumer import get_tts_cli_choices
 from modules.pipeline import run_pipeline
 from modules.error import ConfigurationError, PipelineError, descriptor, unexpected_error
-from modules.error_reporter import report_error_async
 
 
 def _emit_error(error: PipelineError) -> None:
@@ -601,9 +600,7 @@ if __name__ == "__main__":
     try:
         main()
     except PipelineError as error:
-        import traceback
         _emit_error(error)
-        report_error_async(error, traceback.format_exc())
         sys.exit(1)
     except Exception as error:
         import traceback
@@ -611,5 +608,4 @@ if __name__ == "__main__":
         print(traceback_text, file=sys.stderr, end="")
         pipeline_error = unexpected_error(error)
         _emit_error(pipeline_error)
-        report_error_async(pipeline_error, traceback_text)
         sys.exit(1)
