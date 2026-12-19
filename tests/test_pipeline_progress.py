@@ -18,7 +18,7 @@ from modules.asr.slice_engine import process_audio
 from modules.asr.stage import AsrStage, AsrStageInput
 from modules.llm import LLMConfig
 from modules.llm.capabilities.capSegmentOptimize.service import SegmentOptimizeCapability
-from modules.task_cache import SqliteResultCache
+from modules.task_cache import FileResultCache
 from modules.vad.models import SpeechRegion
 from modules.vtt_parser import VTTBlock
 
@@ -90,7 +90,7 @@ class PipelineProgressTests(unittest.TestCase):
             _write_wav(audio, 2.0)
             stage = ParallelReferenceStage(
                 (ReferenceEngine("mimo-asr", {}),),
-                SqliteResultCache(tmp, "asr_references"),
+                FileResultCache(tmp, "asr_references"),
                 workers=1,
             )
             gate = threading.Event()

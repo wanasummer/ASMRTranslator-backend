@@ -48,6 +48,8 @@ class PackagedScriptTests(PackagedSidecarTestCase):
         refs = [{"backend": "moss-transcribe-diarize", "kwargs": {"endpoint": self.stub.base_url}}]
         self.run_sidecar([
             str(fixture.source_mp3), "--output", str(output), "--tts-backend", "subtitles-only",
+            "--cache-dir", str(self.temp_root / "script_cache"),
+            "--artifacts-dir", str(output),
             "--asr-backend", "common-asr", "--asr-kwargs", json.dumps({"endpoint": self.stub.base_url + "/asr"}),
             "--script-path", str(script), "--llm-kwargs", json.dumps(self.llm_kwargs()), "--asr-references=-",
         ], stdin=json.dumps(refs) + "\n")

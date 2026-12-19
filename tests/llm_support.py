@@ -19,7 +19,8 @@ def process_asr(blocks, settings=None, *, preserve_timeline=False,
 
 
 def subtitle_stage_factory(transform):
-    def create(settings, output_dir=None):
+    def create(settings, output_dir=None, *, artifacts_dir=None):
+        del artifacts_dir
         def run(value):
             blocks, stats = transform(list(value.blocks), settings, output_dir=output_dir,
                                      preserve_source_timeline=value.preserve_source_timeline)

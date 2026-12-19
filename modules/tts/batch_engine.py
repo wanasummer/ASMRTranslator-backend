@@ -14,7 +14,7 @@ from . import create_tts, EdgeTTSAdapter, TTSAdapter
 from .consumer import get_default_voice_map, prepare_text_for_adapter
 from .models import TTSSegmentContext
 from ..storage import move_document
-from ..task_cache import SqliteResultCache, cache_key, file_digest, public_settings
+from ..task_cache import cache_key, create_result_cache, file_digest, public_settings
 
 
 # Lazy-init adapter shared across calls (edge-tts default). Keyed on the resolved
@@ -86,6 +86,8 @@ async def _generate_one(
     pitch: str,
     adapter: TTSAdapter,
     cache_settings: Optional[dict] = None,
+    cache_dir: Optional[str] = None,
+    artifacts_dir: Optional[str] = None,
 ) -> dict:
     """Generate TTS for one segment with rate limiting."""
     idx = seg["index"]
@@ -116,7 +118,7 @@ async def _generate_one(
     tts_filename = f"tts_{idx:04d}{output_extension}"
     tts_path = os.path.join(output_dir, tts_filename)
 
-    cache = SqliteResultCache(output_dir, "results")
+    cache = create_result_cache(cache_dir, "results")
     text = prepare_text_for_synthesis(adapter, seg["text"])
     segment_inputs = public_settings(
         adapter.cache_inputs() if callable(getattr(type(adapter), "cache_inputs", None)) else {}
@@ -148,7 +150,8 @@ async def _generate_one(
                     from ..error import TtsError, descriptor
                     raise TtsError(descriptor("TTS_OUTPUT_INVALID"))
                 os.replace(pending, tts_path)
-                move_document(pending + ".boundaries.json", tts_path + ".boundaries.json")
+                if artifacts_dir and os.path.isfile(pending + ".boundaries.json"):
+                    move_document(pending + ".boundaries.json", tts_path + ".boundaries.json")
             cache.save(key, {"path": tts_path, "sha256": file_digest(tts_path),
                              "segment_inputs": segment_inputs})
         except Exception as error:
@@ -184,6 +187,8 @@ def generate_tts(
     backend: str = "edge-tts",
     backend_kwargs: Optional[dict] = None,
     progress_callback: Optional[callable] = None,
+    cache_dir: Optional[str] = None,
+    artifacts_dir: Optional[str] = None,
 ) -> list[dict]:
     """Generate Chinese TTS for each segment with rate limiting.
 
@@ -209,7 +214,7 @@ def generate_tts(
         n_total = len(segments)
         n_done = 0
         tasks = [asyncio.create_task(
-            _generate_one(semaphore, seg, output_dir, rate, pitch, adapter, backend_kwargs)
+            _generate_one(semaphore, seg, output_dir, rate, pitch, adapter, backend_kwargs, cache_dir=cache_dir, artifacts_dir=artifacts_dir)
         ) for seg in segments]
         failures = []
         try:

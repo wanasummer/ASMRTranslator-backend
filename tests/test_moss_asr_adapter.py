@@ -1,4 +1,4 @@
-from modules.storage import initialize_project, read_text, read_bytes, read_json, save_text, save_json, contains, address
+from modules.storage import initialize_project, read_text, read_bytes, read_json, save_text, save_json, contains
 from tests.llm_support import subtitle_stage_factory
 import unittest
 from dataclasses import replace
@@ -197,7 +197,8 @@ class MossPipelineTests(unittest.TestCase):
                 for _ in range(2):
                     run_pipeline(str(source), "", str(output), tts_backend="subtitles-only",
                         asr_backend="moss-transcribe-diarize", asr_kwargs={"endpoint": "http://plugin"},
-                        detect_enabled=True, sentence_aligner="moss-native", llm_kwargs={"provider": "test"})
+                        detect_enabled=True, sentence_aligner="moss-native", llm_kwargs={"provider": "test"},
+                        cache_dir=str(output / "cache"), artifacts_dir=str(output))
             self.assertIn("こんにちは。はい。", read_text(output / "asr_subtitles/raw.vtt"))
             self.assertNotIn("こんにちは。はい。", read_text(output / "asr_subtitles/detected.vtt"))
             factory.assert_called_once()
@@ -289,10 +290,11 @@ class MossPipelineTests(unittest.TestCase):
                     result = run_pipeline(str(source), "", str(output), tts_backend="subtitles-only",
                         asr_backend="moss-transcribe-diarize", asr_kwargs={"endpoint": "http://plugin"},
                         detect_enabled=True, sentence_aligner="moss-native",
-                        llm_kwargs={"provider": "test"})
-                    self.assertEqual([block.speaker for block in result["blocks"]], ["S01", "S02"])
-                    self.assertEqual(result["blocks"][0].start_ms, 10000)
-                    self.assertEqual(result["blocks"][0].asr_slice.id, "moss-slice-000001")
+                        llm_kwargs={"provider": "test"},
+                        cache_dir=str(output / "cache"), artifacts_dir=str(output))
+                    self.assertEqual([block["speaker"] for block in result["blocks"]], ["S01", "S02"])
+                    self.assertEqual(result["blocks"][0]["start_ms"], 10000)
+                    self.assertEqual(result["blocks"][0]["asr_slice"]["id"], "moss-slice-000001")
                     self.assertIn("S01：こんにちは。", read_text(result["final_vtt"]))
             vad.assert_called_once()
             detect.assert_called_once()

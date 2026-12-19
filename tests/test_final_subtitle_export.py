@@ -1,6 +1,6 @@
 from io import StringIO
-from modules.storage import read_text, read_json, contains, address
-from modules.storage import initialize_project, read_text, read_bytes, read_json, save_text, save_json, contains, address
+from modules.storage import read_text, read_json, contains
+from modules.storage import initialize_project, read_text, read_bytes, read_json, save_text, save_json, contains
 from contextlib import ExitStack, redirect_stdout
 from io import StringIO
 import json
@@ -81,14 +81,12 @@ class AlignedSubtitleTest(unittest.TestCase):
             initialize_project(directory)
             reference = write_final_vtt(cues, directory)
             original = read_text(reference)
-            with address(reference).store.connect() as connection:
-                connection.execute("CREATE TRIGGER reject_update BEFORE UPDATE ON documents BEGIN SELECT RAISE(ABORT,'full'); END")
-            with self.assertRaises(StorageError):
-                write_final_vtt(cues, directory)
+            with patch("modules.storage.os.replace", side_effect=OSError("disk full")):
+                with self.assertRaises(StorageError):
+                    write_final_vtt(cues, directory)
             self.assertEqual(read_text(reference), original)
-            self.assertFalse((Path(directory) / "llm_subtitles/final.vtt").exists())
 
-    def test_pipeline_emits_v2_tts_segments_contract_and_parsed_blocks(self):
+    def test_pipeline_emits_v2_tts_segments_contract_and_inline_blocks(self):
         from modules.pipeline import run_pipeline
         # CLI import loads the user dotenv; keep it out of other tests.
         with patch.dict(os.environ):
@@ -126,27 +124,20 @@ class AlignedSubtitleTest(unittest.TestCase):
                 result = run_pipeline(str(source), "source.vtt", str(output))
             self.assertEqual(result["output_mode"], "tts-segments")
             self.assertEqual(len(result["segments"]), 2)
+            self.assertEqual(len(result["blocks"]), 2)
             self.assertEqual(result["segments"][0]["segmentId"], "10")
             self.assertEqual(result["segments"][0]["ttsFile"], "tts_0000.wav")
-            self.assertTrue(contains(output / "debug/_parsed_vtt.json"))
-            self.assertFalse((output / "llm_subtitles/final.vtt").exists())
-            target = address(output / "run")
-            with target.store.connect() as connection:
-                run_row = json.loads(connection.execute(
-                    "SELECT payload FROM runs WHERE scope=? ORDER BY updated_at DESC,rowid DESC LIMIT 1",
-                    (target.scope,),
-                ).fetchone()[0])
-            self.assertEqual(run_row["contractVersion"], 2)
-            self.assertEqual(run_row["outputMode"], "tts-segments")
-            self.assertEqual(run_row["files"]["blocks"], "debug/_parsed_vtt.json")
+            self.assertFalse(contains(output / "debug/_parsed_vtt.json"))
+            self.assertFalse(any(p.suffix == ".sqlite3" for p in output.rglob("*")))
             frame = StringIO()
             with redirect_stdout(frame):
                 main._emit_result(result)
             payload = json.loads(frame.getvalue().removeprefix("[PIPELINE_RESULT]"))
             self.assertEqual(payload["contractVersion"], 2)
             self.assertEqual(payload["outputMode"], "tts-segments")
-            self.assertEqual(payload["files"]["blocks"], "debug/_parsed_vtt.json")
+            self.assertEqual(len(payload["blocks"]), 2)
             self.assertEqual(len(payload["segments"]), 2)
+            self.assertNotIn("runResult", payload)
 
 
 

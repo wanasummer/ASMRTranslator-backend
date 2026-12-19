@@ -14,7 +14,7 @@ from ..analysis_plugins import validate_endpoint
 from ..ffmpeg import get_ffmpeg_path
 from ..network import NetworkPolicy, sync_client
 from ..storage import save_json
-from ..task_cache import SqliteResultCache, cache_key, file_digest
+from ..task_cache import cache_key, create_result_cache, file_digest
 
 
 class AudioPreparationError(RuntimeError):
@@ -37,13 +37,16 @@ class OriginalAudio:
 
 
 class UvrAudio:
-    def __init__(self, endpoint: str, *, client_factory=None):
+    def __init__(self, endpoint: str, *, client_factory=None, cache_dir: str | None = None, artifacts_dir: str | None = None):
         self.endpoint = validate_endpoint(endpoint)
         self.client_factory = client_factory
+        self.cache_dir = cache_dir
+        self.artifacts_dir = artifacts_dir
         self.policy = NetworkPolicy()
 
     def prepare(self, source: str, output: Path) -> AnalysisAudio:
-        cache = SqliteResultCache(str(output), "analysis_audio")
+        cache_root = Path(self.cache_dir) if self.cache_dir else None
+        cache = create_result_cache(cache_root, "analysis_audio")
         try:
             with sync_client(client_factory=self.client_factory, network_policy=self.policy, timeout=21600) as client:
                 health = client.get(self.endpoint + "/health")
@@ -54,7 +57,8 @@ class UvrAudio:
                     raise AudioPreparationError("UVR service is not ready or has an incompatible contract")
                 identity = cache_key({"policy": 1, "source": file_digest(source), "endpoint": self.endpoint,
                                       "version": info["version"], "model": info["model_sha256"]})
-                target = output / "analysis_audio" / f"uvr_{identity}.wav"
+                target_base = cache_root if cache_root is not None else output
+                target = target_base / "analysis_audio" / f"uvr_{identity}.wav"
                 cached = cache.load(identity)
                 if cached and target.is_file() and file_digest(target) == cached.get("sha256"):
                     print(f"[audio-preparation] UVR cache: {target}")
@@ -91,8 +95,9 @@ class UvrAudio:
                             raise AudioPreparationError("UVR returned truncated audio")
                     os.replace(pending, target)
                 cache.save(identity, {"sha256": file_digest(target)})
-                save_json(str(output / "analysis_audio/audit.json"), {"policy": 1, "identity": identity,
-                          "path": str(target), "source_sha256": file_digest(source), "service": info})
+                if self.artifacts_dir:
+                    save_json(str(Path(self.artifacts_dir) / "analysis_audio/audit.json"), {"policy": 1, "identity": identity,
+                              "path": str(target), "source_sha256": file_digest(source), "service": info})
                 print(f"[audio-preparation] UVR analysis audio: {target}")
                 return AnalysisAudio(str(target), identity)
         except AudioPreparationError:

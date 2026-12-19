@@ -34,6 +34,8 @@ class SlicedDocumentASRAdapter:
         max_workers: int = 3,
         fault_tolerant: bool = False,
         pre_extracted_chunks: Optional[list[AudioChunk]] = None,
+        cache_dir: Optional[str] = None,
+        artifacts_dir: Optional[str] = None,
     ) -> None:
         self.backend = backend
         self.asr_kwargs = dict(asr_kwargs or {})
@@ -41,13 +43,19 @@ class SlicedDocumentASRAdapter:
         self.max_workers = max_workers
         self.fault_tolerant = fault_tolerant
         self.pre_extracted_chunks = pre_extracted_chunks
+        self.cache_dir = cache_dir
+        self.artifacts_dir = artifacts_dir
 
     def uses_project_vad(self) -> bool:
         return True
 
     def transcribe_document_sync(self, audio_path: str, slices=None) -> SlicedDocumentResult:
         issues: list[dict[str, Any]] = []
-        slice_kwargs: dict[str, Any] = {"max_workers": self.max_workers}
+        slice_kwargs: dict[str, Any] = {
+            "max_workers": self.max_workers,
+            "cache_dir": self.cache_dir,
+            "artifacts_dir": self.artifacts_dir,
+        }
         if self.fault_tolerant:
             slice_kwargs.update({
                 "allow_partial_failure": True,
@@ -91,6 +99,8 @@ def create_document_asr(
     max_workers: int = 3,
     fault_tolerant: bool = False,
     pre_extracted_chunks: Optional[list[AudioChunk]] = None,
+    cache_dir: Optional[str] = None,
+    artifacts_dir: Optional[str] = None,
 ) -> DocumentASRAdapter:
     """Return a unified ``DocumentASRAdapter`` for any registered ASR backend."""
     import modules.asr as asr_pkg
@@ -112,4 +122,6 @@ def create_document_asr(
         max_workers=max_workers,
         fault_tolerant=fault_tolerant,
         pre_extracted_chunks=pre_extracted_chunks,
+        cache_dir=cache_dir,
+        artifacts_dir=artifacts_dir,
     )

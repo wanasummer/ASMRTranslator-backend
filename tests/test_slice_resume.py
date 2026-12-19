@@ -11,7 +11,7 @@ from modules.asr.slice_engine import _transcribe_chunks
 from modules.error import ASRError, LLMError, PipelineError, TTSError
 from modules.llm import LLMConfig
 from modules.llm.factory import create_capabilities
-from modules.task_cache import SqliteResultCache
+from modules.task_cache import FileResultCache
 from modules.tts.batch_engine import generate_tts
 from modules.vtt_parser import VTTBlock
 
@@ -58,7 +58,7 @@ class SliceResumeTest(unittest.TestCase):
                 with open(path, "wb") as target:
                     target.write(bytes([i]))
                 chunks.append(AudioChunk(str(i), i, i + 1, path))
-            cache = SqliteResultCache(os.path.join(directory, "results"))
+            cache = FileResultCache(os.path.join(directory, "results"))
             adapter = Adapter()
             progress = []
             with self.assertRaises(PipelineError):
@@ -95,16 +95,16 @@ class SliceResumeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, mock.patch(
                 "modules.tts.batch_engine._get_adapter", return_value=adapter):
             with self.assertRaises(PipelineError):
-                generate_tts(segments, directory, max_concurrent=1)
+                generate_tts(segments, directory, max_concurrent=1, cache_dir=directory)
             self.assertEqual(adapter.calls, ["ok", "bad", "later"])
             self.assertFalse(os.path.exists(os.path.join(directory, "tts_0001.mp3")))
             adapter.fail = False
             adapter.calls.clear()
-            generate_tts(segments, directory, max_concurrent=1)
+            generate_tts(segments, directory, max_concurrent=1, cache_dir=directory)
             self.assertEqual(adapter.calls, ["bad"])
             adapter.calls.clear()
             segments[0]["text"] = "changed"
-            generate_tts(segments, directory, max_concurrent=1)
+            generate_tts(segments, directory, max_concurrent=1, cache_dir=directory)
             self.assertEqual(adapter.calls, ["changed"])
 
     def test_llm_rejected_segment_does_not_stop_later_segment_and_resume_reuses_cache(self):

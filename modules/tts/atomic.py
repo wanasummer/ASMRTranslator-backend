@@ -27,6 +27,9 @@ def _build_segment_row(work_dir: Path, text: str, speaker: str | None, reference
         row["source_block_id"] = str(block_id)
         row["source_start_ms"] = int(start_ms)
         row["source_end_ms"] = int(end_ms)
+    processing = reference_ctx.get("reference_audio_processing", reference_ctx.get("referenceAudioProcessing"))
+    if processing in ("processed", "original"):
+        row["reference_audio_processing"] = processing
     return arrangement_segment(work_dir, row)
 
 

@@ -36,7 +36,6 @@ EXPECTED_ROOT_FILES = frozenset({
     "pool_manager.py",
     "preflight.py",
     "proofreading.py",
-    "run_results.py",
     "script_document.py",
     "service_discovery.py",
     "speech_pace.py",
@@ -58,7 +57,6 @@ LEAF_INFRA = frozenset({
     "network",
     "pipeline_logger",
     "plugin_logs",
-    "run_results",
     "script_document",
     "service_discovery",
     "speech_pace",
@@ -168,6 +166,22 @@ class PipelineArchitectureTests(unittest.TestCase):
     def test_modules_root_contains_only_whitelisted_modules(self):
         actual = {path.name for path in MODULES_DIR.glob("*.py")}
         self.assertEqual(actual, EXPECTED_ROOT_FILES)
+
+    def test_backend_has_no_sqlite3_imports(self):
+        targets = [*sorted(MODULES_DIR.rglob("*.py")), MODELS_DIR / "main.py"]
+        for path in targets:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    self.assertFalse(
+                        any(alias.name == "sqlite3" or alias.name.startswith("sqlite3.") for alias in node.names),
+                        f"Unexpected sqlite3 import in {path}",
+                    )
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    self.assertFalse(
+                        node.module == "sqlite3" or node.module.startswith("sqlite3."),
+                        f"Unexpected sqlite3 import in {path}",
+                    )
 
     def test_unidirectional_layer_and_sibling_isolation_via_ast(self):
         top_orchestration = {"pipeline", "preflight", "proofreading"}

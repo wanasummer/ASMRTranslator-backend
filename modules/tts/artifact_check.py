@@ -263,6 +263,8 @@ def run_tts_artifact_check(
     max_retries=1,
     max_workers=4,
     sr=SR,
+    cache_dir=None,
+    artifacts_dir=None,
 ):
     """Detect male-like/mechanical artifacts on generated TTS segments and regenerate once."""
     import os
@@ -270,12 +272,12 @@ def run_tts_artifact_check(
     import tempfile
     from concurrent.futures import ThreadPoolExecutor
     from ..storage import move_document
-    from ..task_cache import SqliteResultCache, cache_key, file_digest, public_settings
+    from ..task_cache import cache_key, create_result_cache, file_digest, public_settings
     from .batch_engine import get_tts_adapter, prepare_text_for_synthesis
     from .models import TTSSegmentContext
 
     counts = {}
-    cache = SqliteResultCache(output_dir, "artifact_results")
+    cache = create_result_cache(cache_dir, "artifact_results")
 
     def _one(seg):
         tts_file = seg.get("tts_file")
@@ -318,7 +320,8 @@ def run_tts_artifact_check(
                     shutil.copyfile(tts_file, pending)
                     adapter.synthesize_sync(text, voice, pending, rate=rate, pitch=pitch)
                     os.replace(pending, regenerated)
-                    move_document(pending + ".boundaries.json", regenerated + ".boundaries.json")
+                    if artifacts_dir and os.path.isfile(pending + ".boundaries.json"):
+                        move_document(pending + ".boundaries.json", regenerated + ".boundaries.json")
             except Exception as error:
                 cache.fail(key, error)
                 raise RuntimeError(f"seg {seg['index']} artifact regeneration failed: {error}") from error

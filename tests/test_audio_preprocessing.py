@@ -39,7 +39,12 @@ class AnalysisAudioTests(unittest.TestCase):
             import re
             request_id = re.search(rb'name="request_id"\r\n\r\n([0-9a-f]{32})', body)[1].decode()
             return httpx.Response(200, content=wav(returned_frames), headers={"X-Request-ID": request_id, "X-UVR-API": "uvr/1"})
-        adapter = UvrAudio("http://uvr.test", client_factory=lambda **kwargs: httpx.Client(transport=httpx.MockTransport(handle)))
+        adapter = UvrAudio(
+            "http://uvr.test",
+            cache_dir=str(root / "cache"),
+            artifacts_dir=str(root / "artifacts"),
+            client_factory=lambda **kwargs: httpx.Client(transport=httpx.MockTransport(handle)),
+        )
         def normalize(command, **kwargs):
             shutil.copyfile(source, command[-1])
         with patch("modules.audio.preprocessing.subprocess.run", side_effect=normalize):

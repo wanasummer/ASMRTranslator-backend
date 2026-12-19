@@ -1,5 +1,5 @@
 from io import StringIO
-from modules.storage import read_text, read_json, contains, address
+from modules.storage import read_text, contains
 """Tests for pipeline's optimized-subtitle WebVTT export.
 
 Run from the project root:  python -m unittest tests.test_subtitle_export
@@ -7,6 +7,7 @@ Fully offline — no network, no TTS; only the pure serialization helpers.
 """
 
 import os
+from pathlib import Path
 import sys
 import tempfile
 import unittest
@@ -41,8 +42,7 @@ class ExportTest(unittest.TestCase):
         blocks = _blocks("[whispering] 你好世界。", "好的，我知道了。")
         with tempfile.TemporaryDirectory() as tmp:
             path = _write_optimized_subtitles(tmp, blocks)
-            self.assertTrue(path.startswith("sqlite:"))
-            self.assertEqual(address(path).key, "llm_subtitles/optimized.vtt")
+            self.assertTrue(Path(path).as_posix().endswith("llm_subtitles/optimized.vtt"))
             self.assertTrue(contains(path))
             with StringIO(read_text(path)) as f:
                 content = f.read()

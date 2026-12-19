@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
 import os
 from pathlib import Path
+import tempfile
 import time
 from typing import Any, Optional
 
@@ -24,11 +24,10 @@ from .error import ExportError, PipelineError, TtsError, descriptor, run_require
 from .ffmpeg import get_audio_duration
 from .io import intermediate_dir
 from .llm.contracts import ReferenceSpan
-from .pipeline_logger import capture_pipeline_stdout, print_progress
+from .pipeline_logger import print_progress
 from .pool_manager import PoolConfig
 from .proofreading import resolve_proofreading
-from . import run_results
-from .storage import DatabaseLog, address, initialize_project, save_text
+from .storage import delete_document, initialize_project, read_text, save_text
 from . import subtitle_processing
 from .subtitle_processing import SubtitleStageInput
 from .subtitles.artifacts import (
@@ -77,19 +76,19 @@ class PipelineConfig:
     script_path: str | None = None
     uvr_enabled: bool = False
     uvr_endpoint: str = "http://127.0.0.1:8008"
+    cache_dir: str | None = None
+    artifacts_dir: str | None = None
 
 
 def _run_subtitles_only_export(
     *,
     blocks: list[VTTBlock],
     output_dir: str,
-    audio_path: str,
     speakers: set[str],
     detect_summary: Any,
     proofreading_warnings: list[str],
     proof_active: bool,
     start_time: float,
-    log_path: str,
 ) -> dict[str, Any]:
     print_progress("subtitle.export", "正在生成最终字幕", 0, 1)
     try:
@@ -108,7 +107,8 @@ def _run_subtitles_only_export(
         msg = "所有片段均未产出有效字幕文本，已导出空字幕文件并记录日志"
         print(f"       [proofreading-warn] {msg}")
         proofreading_warnings.append(msg)
-    run_result = _required_stage("OUTPUT_WRITE_DENIED", run_results.record_run, output_dir, "succeeded", audio_path, output_mode="subtitles-only")
+    final_vtt_text = read_text(final_vtt)
+    serialized_blocks = [asr_artifacts.serialize_subtitle_block(b) for b in blocks]
     print_progress("subtitle.export", "正在生成最终字幕", 1, 1)
     elapsed = time.time() - start_time
     if proofreading_warnings:
@@ -120,12 +120,11 @@ def _run_subtitles_only_export(
     return {
         "output_mode": "subtitles-only",
         "final_vtt": final_vtt,
-        "run_result": run_result,
+        "final_vtt_text": final_vtt_text,
         "num_segments": 0,
         "speakers": list(speakers),
         "elapsed_seconds": elapsed,
-        "log_path": str(log_path),
-        "blocks": blocks,
+        "blocks": serialized_blocks,
         "segments": [],
         "detect_summary": detect_summary,
         "vad_realignment_summary": detect_summary,
@@ -166,16 +165,11 @@ def run_pipeline_with_config(
 
     output_dir = os.path.abspath(output_dir)
     os.makedirs(output_dir, exist_ok=True)
-    with address(Path(output_dir) / "run").store.connect():
-        pass
-    resume_cache_present = any(os.path.isdir(os.path.join(output_dir, name)) for name in ("asr_subtitles", "chunk_0"))
-    run_results.record_run(output_dir, "running", audio_path)
-    cleaned_count = run_results.clean_previous_run(output_dir)
+    # Invalidate any stale final subtitle before running so failed runs never leave exportable artifacts.
+    delete_document(os.path.join(output_dir, "llm_subtitles", "final.vtt"))
+    cache_dir = os.path.abspath(config.cache_dir) if config.cache_dir else None
+    artifacts_dir = os.path.abspath(config.artifacts_dir) if config.artifacts_dir else None
     start_time = time.time()
-
-    log_filename = f"pipeline_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
-    log_path = address(Path(output_dir) / log_filename).reference
-    log_fp = DatabaseLog(log_path, encoding="utf-8")
 
     s = 0
     step_times: list[tuple[str, float]] = []
@@ -190,16 +184,12 @@ def run_pipeline_with_config(
         step_times.append((msg, time.time()))
 
     try:
-        with capture_pipeline_stdout(log_fp):
+        with tempfile.TemporaryDirectory(prefix="asmr_scratch_") as scratch_dir:
+            stage_artifacts_dir = artifacts_dir or scratch_dir
             print("=" * 60)
             print("  ASMR Dubbing Pipeline")
-            print(f"  Log: {log_path}")
             print(f"  Resources: {config.pool}")
             print("=" * 60)
-            if resume_cache_present:
-                print("[resume] 检测到上次任务缓存，将复用已完成的 ASR、TTS 与音频处理片段。")
-            if cleaned_count:
-                print(f"[cleanup] 已清理 {cleaned_count} 个旧的最终输出或日志文件。")
 
             ps("Preparing subtitles (VTT / ASR)...")
             asr_output_language = None
@@ -211,11 +201,19 @@ def run_pipeline_with_config(
 
             preparation = create_audio_preprocessor(
                 "uvr" if config.uvr_enabled and not vtt_path else "original",
-                **({"endpoint": config.uvr_endpoint} if config.uvr_enabled and not vtt_path else {}),
+                **(
+                    {
+                        "endpoint": config.uvr_endpoint,
+                        "cache_dir": cache_dir,
+                        "artifacts_dir": artifacts_dir,
+                    }
+                    if config.uvr_enabled and not vtt_path
+                    else {}
+                ),
             )
             if config.uvr_enabled and not vtt_path:
                 print_progress("prepare", "正在进行人声分离", 0, 1)
-            analysis_audio = _required_stage("AUDIO_DSP_FAILED", preparation.prepare, audio_path, Path(output_dir))
+            analysis_audio = _required_stage("AUDIO_DSP_FAILED", preparation.prepare, audio_path, Path(stage_artifacts_dir))
             if config.uvr_enabled and not vtt_path:
                 print_progress("prepare", "正在进行人声分离", 1, 1)
             asr_cache_key = None
@@ -231,7 +229,16 @@ def run_pipeline_with_config(
                     "vad": vad_cache_cfg,
                 })
 
-            cached_asr = asr_artifacts.load_cached_asr_with_meta(output_dir, config.asr_kwargs, asr_cache_key) if not vtt_path else None
+            cached_asr = (
+                asr_artifacts.load_cached_asr_with_meta(
+                    stage_artifacts_dir,
+                    config.asr_kwargs,
+                    asr_cache_key,
+                    cache_dir=cache_dir,
+                )
+                if not vtt_path
+                else None
+            )
             if cached_asr is not None:
                 print_progress("asr", "正在恢复字幕缓存", 0, 1)
                 blocks, asr_output_language, cached_asr_path, cached_metadata = cached_asr
@@ -254,9 +261,11 @@ def run_pipeline_with_config(
                 print_progress("asr", "正在恢复字幕缓存", 1, 1)
             elif vtt_path:
                 print_progress("parsing", "正在解析字幕", 0, 1)
-                _required_stage("OUTPUT_WRITE_DENIED", save_subtitle_source, output_dir, vtt_path)
+                if artifacts_dir:
+                    _required_stage("OUTPUT_WRITE_DENIED", save_subtitle_source, artifacts_dir, vtt_path)
                 blocks = parse_vtt(vtt_path)
-                _required_stage("OUTPUT_WRITE_DENIED", save_imported_subtitles, output_dir, blocks)
+                if artifacts_dir:
+                    _required_stage("OUTPUT_WRITE_DENIED", save_imported_subtitles, artifacts_dir, blocks)
                 print(f"       Found {len(blocks)} subtitle blocks")
                 print_progress("parsing", "正在解析字幕", 1, 1)
             else:
@@ -264,7 +273,7 @@ def run_pipeline_with_config(
                     detect_stage = detect_mod.create_detect_stage(detect_config, analysis_audio.path)
                 asr_res = AsrStage().run(AsrStageInput(
                     audio_path=analysis_audio.path,
-                    output_dir=output_dir,
+                    output_dir=stage_artifacts_dir,
                     asr_backend=config.asr_backend,
                     asr_kwargs=dict(config.asr_kwargs or {}),
                     vad_cfg=config.vad_cfg,
@@ -272,6 +281,8 @@ def run_pipeline_with_config(
                     max_concurrent=config.asr_max_concurrent,
                     proofreading_enabled=bool(proof),
                     proofreading_engines=proof.engines if proof else (),
+                    cache_dir=cache_dir,
+                    artifacts_dir=artifacts_dir,
                 ))
                 blocks = list(asr_res.blocks)
                 asr_output_language = asr_res.language
@@ -288,10 +299,11 @@ def run_pipeline_with_config(
                 ):
                     try:
                         print_progress("asr.detect", "正在优化断句与时间轴", 0, 1)
-                        detected = detect_stage.run(DetectStageInput(tuple(blocks)), output_dir)
+                        detected = detect_stage.run(DetectStageInput(tuple(blocks)), stage_artifacts_dir)
                         blocks = list(detected.blocks)
                         detect_summary = detected.summary
-                        asr_artifacts.write_asr_subtitles(output_dir, blocks, "detected.vtt")
+                        if artifacts_dir:
+                            asr_artifacts.write_asr_subtitles(artifacts_dir, blocks, "detected.vtt")
                         print_progress("asr.detect", "正在优化断句与时间轴", 1, 1)
                     except Exception as exc:
                         if not proof:
@@ -312,17 +324,18 @@ def run_pipeline_with_config(
                     asr_preserve_timeline = asr_preserve_timeline or detect_stage is not None
                     filename = "detected.vtt" if (asr_output_language == "ja" and detect_stage is not None) else "raw.vtt"
                     asr_artifacts.save_cached_asr(
-                        output_dir,
+                        stage_artifacts_dir,
                         asr_cache_key,
                         filename=filename,
                         preserve_source_timeline=asr_preserve_timeline,
                         detect_summary=detect_summary,
                         coarse_slices=final_slices,
                         blocks=blocks,
+                        cache_dir=cache_dir,
                     )
 
             ref_result = resolve_post_detect_references(
-                output_dir=output_dir,
+                output_dir=stage_artifacts_dir,
                 audio_path=analysis_audio.path,
                 asr_backend=config.asr_backend,
                 blocks=blocks,
@@ -331,6 +344,8 @@ def run_pipeline_with_config(
                 raw_ref_run=raw_ref_run,
                 cached_coarse_slices=cached_coarse_slices,
                 warnings=proofreading_warnings,
+                cache_dir=cache_dir,
+                artifacts_dir=artifacts_dir,
             )
             reference_spans = tuple(
                 ReferenceSpan(s.backend, s.start_ms, s.end_ms, s.text)
@@ -342,7 +357,11 @@ def run_pipeline_with_config(
 
             enhance_stats = None
             if config.llm_kwargs:
-                subtitle_result = subtitle_processing.create_subtitle_stage(dict(config.llm_kwargs), output_dir).run(
+                subtitle_result = subtitle_processing.create_subtitle_stage(
+                    dict(config.llm_kwargs),
+                    cache_dir,
+                    artifacts_dir=artifacts_dir,
+                ).run(
                     SubtitleStageInput(
                         tuple(blocks),
                         source="subtitles" if vtt_path or asr_output_language == "zh" else "asr",
@@ -376,31 +395,31 @@ def run_pipeline_with_config(
                 return _run_subtitles_only_export(
                     blocks=blocks,
                     output_dir=output_dir,
-                    audio_path=audio_path,
                     speakers=speakers,
                     detect_summary=detect_summary,
                     proofreading_warnings=proofreading_warnings,
                     proof_active=bool(proof),
                     start_time=start_time,
-                    log_path=log_path,
                 )
 
-            _required_stage(
-                "OUTPUT_WRITE_DENIED",
-                write_parsed_vtt_snapshot,
-                output_dir,
-                [asr_artifacts.serialize_subtitle_block(b) for b in blocks],
-            )
-            if enhance_stats and enhance_stats.get("enabled") and (
-                enhance_stats.get("rewritten", 0) > 0
-                or enhance_stats.get("translated", 0) > 0
-                or enhance_stats.get("deleted", 0) > 0
-            ):
-                try:
-                    opt_path = write_optimized_subtitles(output_dir, blocks)
-                    print(f"       [llm] 优化字幕已导出: {opt_path}")
-                except Exception as e:
-                    print(f"       [warn] 优化字幕导出失败，已跳过: {e}")
+            serialized_blocks = [asr_artifacts.serialize_subtitle_block(b) for b in blocks]
+            if artifacts_dir:
+                _required_stage(
+                    "OUTPUT_WRITE_DENIED",
+                    write_parsed_vtt_snapshot,
+                    artifacts_dir,
+                    serialized_blocks,
+                )
+                if enhance_stats and enhance_stats.get("enabled") and (
+                    enhance_stats.get("rewritten", 0) > 0
+                    or enhance_stats.get("translated", 0) > 0
+                    or enhance_stats.get("deleted", 0) > 0
+                ):
+                    try:
+                        opt_path = write_optimized_subtitles(artifacts_dir, blocks)
+                        print(f"       [llm] 优化字幕已导出: {opt_path}")
+                    except Exception as e:
+                        print(f"       [warn] 优化字幕导出失败，已跳过: {e}")
 
             ps(f"Synthesizing TTS for {len(blocks)} segments...")
             work_dir = intermediate_dir(output_dir, "chunk_0")
@@ -415,15 +434,25 @@ def run_pipeline_with_config(
                 reference_audio_path=analysis_audio.path,
                 include_asr_blocks=supports_parent_reference(config.tts.tts_backend, config.tts.tts_backend_kwargs),
             )
+            reference_profile = None
             if os.path.isfile(analysis_audio.path):
-                _required_stage(
-                    "OUTPUT_WRITE_DENIED",
-                    write_reference_profile,
-                    output_dir,
-                    audio_path,
-                    analysis_audio.path,
-                    analysis_audio.identity,
-                )
+                reference_profile = {
+                    "policy": 1,
+                    "source_path": audio_path,
+                    "reference_path": analysis_audio.path,
+                    "analysis_identity": analysis_audio.identity,
+                    "reference_sha256": file_digest(analysis_audio.path),
+                    "processed": Path(audio_path).resolve() != Path(analysis_audio.path).resolve(),
+                }
+                if artifacts_dir:
+                    _required_stage(
+                        "OUTPUT_WRITE_DENIED",
+                        write_reference_profile,
+                        artifacts_dir,
+                        audio_path,
+                        analysis_audio.path,
+                        analysis_audio.identity,
+                    )
 
             def _tts_progress(done: int, total_count: int) -> None:
                 print_progress("tts", "正在生成翻译片段", done, total_count)
@@ -437,6 +466,8 @@ def run_pipeline_with_config(
                 backend=config.tts.tts_backend,
                 backend_kwargs=config.tts.tts_backend_kwargs,
                 progress_callback=_tts_progress,
+                cache_dir=cache_dir,
+                artifacts_dir=artifacts_dir,
             )
             missing = [
                 seg["index"] for seg in segments
@@ -456,6 +487,8 @@ def run_pipeline_with_config(
                     rate=config.tts.tts_rate,
                     pitch=config.tts.tts_pitch,
                     max_workers=max(1, config.pool.build_workers or 4),
+                    cache_dir=cache_dir,
+                    artifacts_dir=artifacts_dir,
                 )
 
             step_times[-1] = (step_times[-1][0], time.time() - step_times[-1][1])
@@ -476,39 +509,27 @@ def run_pipeline_with_config(
                 for seg in segments
             ]
             print(f"\n{'=' * 60}\n  AI & TTS stage complete!\n  Segments: {len(serialized_segments)}")
-            print(f"  Time:     {elapsed:.1f} seconds\n  Log:      {log_path}\n{'=' * 60}")
+            print(f"  Time:     {elapsed:.1f} seconds\n{'=' * 60}")
             if proofreading_warnings:
                 print(f"       [proofreading-summary] 任务已完成，共记录 {len(proofreading_warnings)} 条降级/告警提示：")
                 for w in proofreading_warnings:
                     print(f"         - {w}")
 
-            result: dict[str, Any] = {
+            return {
                 "output_mode": "tts-segments",
-                "blocks_path": "debug/_parsed_vtt.json",
                 "num_segments": len(serialized_segments),
                 "speakers": list(speakers),
                 "elapsed_seconds": elapsed,
-                "log_path": str(log_path),
-                "blocks": blocks,
+                "blocks": serialized_blocks,
                 "segments": serialized_segments,
+                "reference_profile": reference_profile,
                 "detect_summary": detect_summary,
                 "vad_realignment_summary": detect_summary,
                 "warnings": list(proofreading_warnings),
             }
-            result["run_result"] = _required_stage(
-                "OUTPUT_WRITE_DENIED",
-                run_results.record_run,
-                output_dir,
-                "succeeded",
-                audio_path,
-                output_mode="tts-segments",
-            )
-            return result
     except Exception as raw_error:
         import traceback
-        run_results.record_run(output_dir, "failed", audio_path)
         error = unexpected_error(raw_error)
-        error.log_path = str(log_path)
         print(f"\n!!! Pipeline failed:\n{traceback.format_exc()}")
         raise error
 
@@ -552,6 +573,8 @@ def run_pipeline(
     uvr_endpoint: str = "http://127.0.0.1:8008",
     asr_references: list[dict] | None = None,
     script_path: str | None = None,
+    cache_dir: str | None = None,
+    artifacts_dir: str | None = None,
 ) -> dict:
     """Build ``PipelineConfig`` and invoke ``run_pipeline_with_config``."""
     if not 0 < vad_threshold < 1:
@@ -616,5 +639,7 @@ def run_pipeline(
             script_path=script_path,
             uvr_enabled=uvr_enabled,
             uvr_endpoint=uvr_endpoint,
+            cache_dir=cache_dir,
+            artifacts_dir=artifacts_dir,
         ),
     )

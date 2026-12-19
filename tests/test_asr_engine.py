@@ -1,5 +1,5 @@
 from io import StringIO
-from modules.storage import read_text, read_json, contains, address
+from modules.storage import read_text, read_json, contains
 """Tests for modules.asr.slice_engine (transcribe_slices orchestration).
 
 Run from the project root:  python -m unittest tests.test_asr_engine
@@ -180,7 +180,7 @@ class TranscribeSlicesTest(unittest.TestCase):
              mock.patch("modules.asr.slice_engine.print_progress", return_value=None):
             blocks = transcribe_slices(
                 "audio.mp3", "fish-asr", asr_kwargs or {},
-                outdir, slices, max_workers=2, **extra
+                outdir, slices, max_workers=2, artifacts_dir=outdir, **extra
             )
         return blocks
 

@@ -4,11 +4,11 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import tempfile
 import threading
 from typing import Any, Optional
 
 from ..error import ASRError, VadError, descriptor
-from ..io import intermediate_dir
 from ..pipeline_logger import print_progress
 from ..vad.models import SpeechRegion
 from ..vad import stage as vad_stage
@@ -45,6 +45,8 @@ class AsrStageInput:
     max_concurrent: int = 3
     proofreading_enabled: bool = False
     proofreading_engines: tuple[ReferenceEngine, ...] = ()
+    cache_dir: str | None = None
+    artifacts_dir: str | None = None
 
 
 @dataclass(frozen=True)
@@ -76,6 +78,7 @@ class AsrStage:
                 stage_input.proofreading_engines,
                 stage_input.output_dir,
                 stage_input.max_concurrent,
+                cache_dir=stage_input.cache_dir,
             )
             if stage_input.proofreading_engines
             else None
@@ -87,6 +90,8 @@ class AsrStage:
             output_dir=stage_input.output_dir,
             max_workers=stage_input.max_concurrent,
             fault_tolerant=proofreading_active,
+            cache_dir=stage_input.cache_dir,
+            artifacts_dir=stage_input.artifacts_dir,
         )
         is_sliced = isinstance(adapter, SlicedDocumentASRAdapter)
         needs_project_vad = adapter.uses_project_vad()
@@ -111,16 +116,18 @@ class AsrStage:
         )
         local_gpu_lock = threading.Lock()
         shared_chunks = None
+        temp_shared_dir: tempfile.TemporaryDirectory | None = None
         if parallel_refs_active and (
             is_sliced
             or any(e.backend not in LOCAL_GPU_BACKENDS for e in stage_input.proofreading_engines)
         ):
             try:
+                temp_shared_dir = tempfile.TemporaryDirectory(prefix="asmr_asr_shared_")
                 print_progress("asr.extract", "正在提取音频切片", 0, 1)
                 shared_chunks = extraction.extract_ranges(
                     stage_input.audio_path,
                     [(r.start, r.end) for r in final_slices],
-                    intermediate_dir(stage_input.output_dir, "asr_slices"),
+                    temp_shared_dir.name,
                     sample_rate=16000,
                     channels=1,
                     max_workers=8,
@@ -128,6 +135,9 @@ class AsrStage:
                 print_progress("asr.extract", "正在提取音频切片", 1, 1)
             except Exception:
                 shared_chunks = None
+                if temp_shared_dir is not None:
+                    temp_shared_dir.cleanup()
+                    temp_shared_dir = None
 
         if is_sliced and shared_chunks is not None:
             adapter.pre_extracted_chunks = shared_chunks
@@ -175,8 +185,8 @@ class AsrStage:
                 print(f"       [asr-primary-warn] {msg}")
                 warnings.append(msg)
             else:
-                if not is_sliced:
-                    write_document_artifacts(doc_result, stage_input.output_dir)
+                if not is_sliced and stage_input.artifacts_dir:
+                    write_document_artifacts(doc_result, stage_input.artifacts_dir)
                 blocks = list(doc_result.blocks)
                 preserve_source_timeline = getattr(doc_result, "preserve_source_timeline", False) is True
                 language = str(getattr(doc_result, "language", "ja") or "ja")
@@ -217,6 +227,8 @@ class AsrStage:
                 primary_done.set()
             if ref_executor is not None:
                 ref_executor.shutdown(wait=True)
+            if temp_shared_dir is not None:
+                temp_shared_dir.cleanup()
 
         if proofreading_active and raw_ref_run is not None and final_slices:
             blocks, fallback_issues = promote_fallback_blocks(
@@ -245,11 +257,12 @@ class AsrStage:
                     ))
 
         print(f"       ASR 生成 {len(blocks)} 个字幕块")
-        try:
-            asr_vtt = write_asr_subtitles(stage_input.output_dir, blocks)
-            print(f"       [asr] 原始字幕已保存: {asr_vtt}")
-        except Exception as e:
-            print(f"       [warn] ASR 字幕保存失败: {e}")
+        if stage_input.artifacts_dir:
+            try:
+                asr_vtt = write_asr_subtitles(stage_input.artifacts_dir, blocks)
+                print(f"       [asr] 原始字幕已保存: {asr_vtt}")
+            except Exception as e:
+                print(f"       [warn] ASR 字幕保存失败: {e}")
 
         return AsrStageResult(
             blocks=tuple(blocks),
@@ -273,6 +286,8 @@ def resolve_post_detect_references(
     raw_ref_run: RawReferenceRun | None,
     cached_coarse_slices: tuple[SpeechRegion, ...],
     warnings: list[str],
+    cache_dir: str | None = None,
+    artifacts_dir: str | None = None,
 ) -> ReferenceStageResult:
     """Project coarse reference ASR results onto final (possibly detected) blocks."""
     ref_result = ReferenceStageResult({})
@@ -280,14 +295,15 @@ def resolve_post_detect_references(
         return ref_result
     if raw_ref_run is not None:
         ref_result = project_reference_results(raw_ref_run, blocks, asr_backend)
-        write_reference_audit(
-            output_dir,
-            ref_result,
-            raw_ref_run.engine_stats,
-            extra_warnings=warnings,
-        )
+        if artifacts_dir:
+            write_reference_audit(
+                artifacts_dir,
+                ref_result,
+                raw_ref_run.engine_stats,
+                extra_warnings=warnings,
+            )
     else:
-        ref_stage = create_reference_stage(engines, output_dir, max_concurrent)
+        ref_stage = create_reference_stage(engines, output_dir, max_concurrent, cache_dir=cache_dir)
         try:
             ref_result = ref_stage.run(
                 ReferenceInput(
@@ -297,12 +313,13 @@ def resolve_post_detect_references(
                     coarse_slices=cached_coarse_slices,
                 )
             )
-            write_reference_audit(
-                output_dir,
-                ref_result,
-                ref_result.engine_stats,
-                extra_warnings=warnings,
-            )
+            if artifacts_dir:
+                write_reference_audit(
+                    artifacts_dir,
+                    ref_result,
+                    ref_result.engine_stats,
+                    extra_warnings=warnings,
+                )
         except Exception as exc:
             msg = f"校对 ASR 阶段异常，已继续后续流程: {exc}"
             print(f"       [asr-ref-warn] {msg}")

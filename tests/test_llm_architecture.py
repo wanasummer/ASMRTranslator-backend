@@ -1,4 +1,4 @@
-from modules.storage import address, read_text
+from modules.storage import read_text
 """LLM extension boundaries, persistence and immutable subtitle handoff."""
 import asyncio
 import ast
@@ -59,12 +59,11 @@ class LLMArchitectureTests(unittest.TestCase):
         config = LLMConfig(provider='openai', api_key=secret, model='test', max_retries=0)
         response = FakeResponse(200, {'unrecognized': '原始响应 ' + secret})
         with tempfile.TemporaryDirectory() as directory:
-            runtime = LLMRuntime(config, directory)
+            runtime = LLMRuntime(config, directory, artifacts_dir=directory)
             with patch('modules.llm.runtime.httpx', FakeHttpx([response])):
                 with self.assertRaises(LLMError):
                     asyncio.run(runtime.complete('提示词', '原文'))
-            store = address(Path(directory) / 'storage').store
-            files = [Path(directory) / key for key in store.keys('', 'llm_results/requests/')]
+            files = sorted((Path(directory) / 'llm_results' / 'requests').glob('*.json'))
             self.assertEqual(len(files), 2)
             for path in files:
                 text = read_text(path)

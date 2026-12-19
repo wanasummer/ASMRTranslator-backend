@@ -6,7 +6,7 @@ import os
 
 from ..storage import contains, document_digest, initialize_project, read_text, save_text
 from ..subtitles.vtt_adapter import VTTAdapter
-from ..task_cache import SqliteResultCache
+from ..task_cache import FileResultCache, create_result_cache
 from ..vad.contracts import AsrSlice
 from ..vad.models import SpeechRegion
 from ..vtt_parser import VTTBlock
@@ -68,6 +68,8 @@ def load_cached_asr_with_meta(
     output_dir: str,
     asr_kwargs: dict | None,
     expected_key: str | None = None,
+    *,
+    cache_dir: str | None = None,
 ) -> tuple[list[VTTBlock], str, str, dict] | None:
     """Load the completed ASR stage boundary and cache record if digest matches."""
     settings = asr_kwargs or {}
@@ -77,7 +79,10 @@ def load_cached_asr_with_meta(
     language = "zh" if configured.startswith("zh") else "ja"
     record = None
     if expected_key:
-        record = SqliteResultCache(output_dir, "asr_stage_results").load(expected_key)
+        effective_cache_dir = cache_dir
+        if not effective_cache_dir:
+            return None
+        record = create_result_cache(effective_cache_dir, "asr_stage_results").load(expected_key)
         if not record:
             return None
     filename = "raw.vtt"
@@ -86,12 +91,25 @@ def load_cached_asr_with_meta(
     if filename not in {"raw.vtt", "detected.vtt"}:
         return None
     path = os.path.join(output_dir, "asr_subtitles", filename)
-    if not contains(path) or (record and record.get("sha256") != document_digest(path)):
-        return None
+    vtt_text = None
+    if isinstance(record, dict) and isinstance(record.get("vtt_text"), str):
+        import hashlib
+        digest = hashlib.sha256(record["vtt_text"].encode("utf-8")).hexdigest()
+        if record.get("sha256") and record.get("sha256") != digest:
+            return None
+        vtt_text = record["vtt_text"]
+        path = f"cache:asr_stage_results/{expected_key}"
+    else:
+        if not contains(path) or (record and record.get("sha256") != document_digest(path)):
+            return None
+        try:
+            vtt_text = read_text(path)
+        except OSError:
+            return None
     try:
         blocks = [
             VTTBlock.from_subtitle_block(block)
-            for block in VTTAdapter().parse_text(read_text(path)).blocks
+            for block in VTTAdapter().parse_text(vtt_text).blocks
         ]
     except (OSError, ValueError):
         return None
@@ -136,13 +154,30 @@ def load_cached_asr(
     output_dir: str,
     asr_kwargs: dict | None,
     expected_key: str | None = None,
+    *,
+    cache_dir: str | None = None,
 ) -> tuple[list[VTTBlock], str, str] | None:
     """Load the completed ASR stage boundary (blocks, language, path)."""
-    loaded = load_cached_asr_with_meta(output_dir, asr_kwargs, expected_key)
+    loaded = load_cached_asr_with_meta(output_dir, asr_kwargs, expected_key, cache_dir=cache_dir)
     if loaded is None:
         return None
     blocks, language, path, _record = loaded
     return blocks, language, path
+
+
+def _render_asr_vtt(blocks: list[VTTBlock] | tuple[VTTBlock, ...]) -> str:
+    lines = ["WEBVTT", ""]
+    for block in blocks:
+        lines.append(str(block.index + 1))
+        lines.append(
+            f"{_format_vtt_timestamp(block.start_ms)} --> {_format_vtt_timestamp(block.end_ms)}"
+        )
+        text = block.text or ""
+        if block.speaker:
+            text = f"{block.speaker}：{text}"
+        lines.append(text)
+        lines.append("")
+    return "\n".join(lines)
 
 
 def save_cached_asr(
@@ -154,14 +189,22 @@ def save_cached_asr(
     detect_summary: dict | None,
     coarse_slices: tuple[SpeechRegion, ...] | list[SpeechRegion],
     blocks: list[VTTBlock] | tuple[VTTBlock, ...],
+    cache_dir: str | None = None,
 ) -> None:
-    cached_path = os.path.join(output_dir, "asr_subtitles", filename)
-    if not contains(cached_path):
+    if not cache_dir:
         return
-    SqliteResultCache(output_dir, "asr_stage_results").save(
+    import hashlib
+    cached_path = os.path.join(output_dir, "asr_subtitles", filename)
+    if contains(cached_path):
+        vtt_text = read_text(cached_path)
+    else:
+        vtt_text = _render_asr_vtt(blocks)
+    digest = hashlib.sha256(vtt_text.encode("utf-8")).hexdigest()
+    FileResultCache(cache_dir, "asr_stage_results").save(
         cache_key_value,
         {
-            "sha256": document_digest(cached_path),
+            "sha256": digest,
+            "vtt_text": vtt_text,
             "artifact_filename": filename,
             "preserve_source_timeline": preserve_source_timeline,
             "detect_summary": detect_summary,

@@ -40,11 +40,11 @@ from .segmentation import (
     to_absolute,
 )
 from ..error import ASRError
-from ..io import intermediate_dir
 from ..storage import save_json
 from ..pipeline_logger import print_progress
 from ..vtt_parser import VTTBlock
-from ..task_cache import SqliteResultCache, cache_key, file_digest, public_settings
+import tempfile
+from ..task_cache import cache_key, create_result_cache, file_digest, public_settings
 
 # Default backend when none is specified explicitly.
 _DEFAULT_BACKEND = "fish-asr"
@@ -341,6 +341,8 @@ def process_audio(
     channels: int = 2,
     pre_extracted_chunks: Optional[list[AudioChunk]] = None,
     issues_out: Optional[list[dict]] = None,
+    cache_dir: Optional[str] = None,
+    artifacts_dir: Optional[str] = None,
 ) -> list[SentenceSegment]:
     """Transcribe the given speech slices and return sentence-level segments.
 
@@ -374,51 +376,56 @@ def process_audio(
         raise ASRError(f"未配置 {adapter.name} API Key")
 
     t0 = time.perf_counter()
-    slices_dir = intermediate_dir(output_dir, "asr_slices")
 
-    # 1. Extract the given speech slices into WAV chunks.
+    # 1. Extract the given speech slices into temporary WAV chunks (auto-cleaned).
     if not slices:
         print("       [warn] 无任何 ASR 切片（VAD 未检出人声），字幕将为空。")
         return []
-    if pre_extracted_chunks is not None:
-        chunks = list(pre_extracted_chunks)
-    else:
-        print_progress("asr.extract", "正在提取音频切片", 0, 1)
-        extract_kwargs = {}
-        if sample_rate != 24000 or channels != 2:
-            extract_kwargs = {"sample_rate": sample_rate, "channels": channels}
-        chunks = extract_ranges(
-            audio_path,
-            [(r.start, r.end) for r in slices],
-            slices_dir,
-            **extract_kwargs,
+    temp_slice_dir: Optional[tempfile.TemporaryDirectory] = None
+    try:
+        if pre_extracted_chunks is not None:
+            chunks = list(pre_extracted_chunks)
+        else:
+            temp_slice_dir = tempfile.TemporaryDirectory(prefix="asmr_asr_slices_")
+            print_progress("asr.extract", "正在提取音频切片", 0, 1)
+            extract_kwargs = {}
+            if sample_rate != 24000 or channels != 2:
+                extract_kwargs = {"sample_rate": sample_rate, "channels": channels}
+            chunks = extract_ranges(
+                audio_path,
+                [(r.start, r.end) for r in slices],
+                temp_slice_dir.name,
+                **extract_kwargs,
+            )
+            print_progress("asr.extract", "正在提取音频切片", 1, 1)
+            print(f"       [asr] 切片提取完成：{len(chunks)} 个 WAV，"
+                  f"耗时 {time.perf_counter() - t0:.1f}s")
+
+        # 2. Parallel transcription.
+        def _progress(done: int, total: int) -> None:
+            print(f"       [asr] 语音识别：{done}/{total}")
+            print_progress("asr.transcribe", "正在识别语音", done, total)
+
+        t1 = time.perf_counter()
+        effective_extra_429 = (
+            (0 if allow_partial_failure else _EXTRA_429_TRIES)
+            if extra_429_tries is None
+            else extra_429_tries
         )
-        print_progress("asr.extract", "正在提取音频切片", 1, 1)
-        print(f"       [asr] 切片提取完成：{len(chunks)} 个 WAV，"
-              f"耗时 {time.perf_counter() - t0:.1f}s")
-
-    # 2. Parallel transcription.
-    def _progress(done: int, total: int) -> None:
-        print(f"       [asr] 语音识别：{done}/{total}")
-        print_progress("asr.transcribe", "正在识别语音", done, total)
-
-    t1 = time.perf_counter()
-    effective_extra_429 = (
-        (0 if allow_partial_failure else _EXTRA_429_TRIES)
-        if extra_429_tries is None
-        else extra_429_tries
-    )
-    pairs = asyncio.run(_transcribe_chunks(
-        chunks, adapter, max_workers, _progress,
-        SqliteResultCache(output_dir, "asr_results"),
-        _build_adapter_kwargs(asr_kwargs, cfg, language),
-        allow_partial_failure=allow_partial_failure,
-        extra_429_tries=effective_extra_429,
-        per_slice_timeout=per_slice_timeout,
-        issues_out=issues_out,
-    ))
-    print(f"       [asr] 语音识别完成：{len(pairs)}/{len(chunks)}，"
-          f"耗时 {time.perf_counter() - t1:.1f}s")
+        pairs = asyncio.run(_transcribe_chunks(
+            chunks, adapter, max_workers, _progress,
+            create_result_cache(cache_dir, "asr_results"),
+            _build_adapter_kwargs(asr_kwargs, cfg, language),
+            allow_partial_failure=allow_partial_failure,
+            extra_429_tries=effective_extra_429,
+            per_slice_timeout=per_slice_timeout,
+            issues_out=issues_out,
+        ))
+        print(f"       [asr] 语音识别完成：{len(pairs)}/{len(chunks)}，"
+              f"耗时 {time.perf_counter() - t1:.1f}s")
+    finally:
+        if temp_slice_dir is not None:
+            temp_slice_dir.cleanup()
 
     # 3. Absolute timestamps + normalize + cross-chunk overlap dedup.
     abs_segs: list[ASRSegment] = []
@@ -448,8 +455,8 @@ def process_audio(
     print(f"       [asr] 句段合并完成：{len(sentences)} 句，"
           f"耗时 {time.perf_counter() - t2:.1f}s")
 
-    if cfg.get("debug"):
-        _write_debug_json(output_dir, chunks, pairs, abs_segs, sentences)
+    if cfg.get("debug") and artifacts_dir:
+        _write_debug_json(artifacts_dir, chunks, pairs, abs_segs, sentences)
 
     print(f"       [asr] ASR 阶段总耗时 {time.perf_counter() - t0:.1f}s")
     return sentences
@@ -589,6 +596,8 @@ def transcribe_slices(
     channels: int = 2,
     pre_extracted_chunks: Optional[list[AudioChunk]] = None,
     issues_out: Optional[list[dict]] = None,
+    cache_dir: Optional[str] = None,
+    artifacts_dir: Optional[str] = None,
 ) -> list[VTTBlock]:
     """Transcribe the VAD-produced speech slices into ``VTTBlock`` subtitles.
 
@@ -619,6 +628,10 @@ def transcribe_slices(
         extra["pre_extracted_chunks"] = pre_extracted_chunks
     if issues_out is not None:
         extra["issues_out"] = issues_out
+    if cache_dir is not None:
+        extra["cache_dir"] = cache_dir
+    if artifacts_dir is not None:
+        extra["artifacts_dir"] = artifacts_dir
     sentences = process_audio(
         audio_path,
         slices or [],

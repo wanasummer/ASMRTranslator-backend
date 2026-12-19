@@ -19,7 +19,7 @@ from modules.llm.capabilities.capSegmentOptimize.prompts import (
 )
 from modules.llm.factory import create_capabilities
 from modules.pipeline import run_pipeline
-from modules.storage import address, read_text
+from modules.storage import read_text
 from modules.subtitle_processing import SubtitleStageInput
 from modules.subtitle_processing.factory import create_subtitle_stage
 from modules.vtt_parser import VTTBlock
@@ -230,6 +230,7 @@ class SegmentOptimizeServiceAndStageTests(unittest.TestCase):
                     str(out_dir),
                     tts_backend="subtitles-only",
                     llm_kwargs=_cfg(),
+                    artifacts_dir=str(out_dir),
                 )
             final_content = read_text(result["final_vtt"])
             self.assertNotIn("嗯…", final_content)

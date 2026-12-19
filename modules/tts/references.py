@@ -45,11 +45,18 @@ def parent_span(block) -> tuple[str, int, int]:
 def arrangement_segment(work: Path, row: dict) -> dict:
     """Rebind immutable generation assets for a regenerated studio fragment."""
     segment = dict(row)
-    from ..storage import contains, read_json
-    profile_path = work / "chunk_0/01_segments/reference_profile.json"
-    if contains(profile_path):
-        profile = read_json(profile_path)
-        segment["tts_context"] = {"reference_audio_processing": "processed" if profile["processed"] else "original"}
+    ctx = dict(segment.get("tts_context") or {})
+    explicit_processing = row.get("reference_audio_processing")
+    if explicit_processing in ("processed", "original"):
+        ctx["reference_audio_processing"] = explicit_processing
+    else:
+        from ..storage import contains, read_json
+        profile_path = work / "chunk_0/01_segments/reference_profile.json"
+        if contains(profile_path):
+            profile = read_json(profile_path)
+            ctx["reference_audio_processing"] = "processed" if profile["processed"] else "original"
+    if ctx:
+        segment["tts_context"] = ctx
     directory = work / "chunk_0/01_segments"
     index = row["index"]
     for key, prefix in (("speech_file", "speech"), ("segment_file", "seg")):

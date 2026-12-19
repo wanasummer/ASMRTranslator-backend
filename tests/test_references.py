@@ -33,7 +33,7 @@ from modules.pipeline import run_pipeline
 from modules.storage import read_json, read_text
 from modules.subtitle_processing import SubtitleStageInput
 from modules.subtitle_processing.stage import LLMSubtitleStage
-from modules.task_cache import SqliteResultCache
+from modules.task_cache import FileResultCache
 from modules.vad.contracts import AsrSlice
 from modules.vad.models import SpeechRegion
 from modules.vtt_parser import VTTBlock
@@ -179,7 +179,14 @@ class ReferenceTests(unittest.TestCase):
                     patch("modules.asr.references.create_asr", return_value=ref_adapter), \
                     patch.object(LLMRuntime, "_post_uncached", side_effect=llm_responses) as complete:
                 for _ in range(2):
-                    result = run_pipeline(str(source), "", str(output), **config)
+                    result = run_pipeline(
+                        str(source),
+                        "",
+                        str(output),
+                        cache_dir=str(output / "cache"),
+                        artifacts_dir=str(output),
+                        **config,
+                    )
                     vtt_text = read_text(result["final_vtt"])
                     self.assertIn("欢迎回来。", vtt_text)
                     self.assertIn("晚安。", vtt_text)
@@ -213,7 +220,7 @@ class ReferenceTests(unittest.TestCase):
             ])
             stage = ParallelReferenceStage(
                 (ReferenceEngine("moss-transcribe-diarize", {}),),
-                SqliteResultCache(tmp, "asr_references"),
+                FileResultCache(tmp, "asr_references"),
                 workers=3,
             )
             with patch("modules.asr.references.create_asr", return_value=doc_adapter):
@@ -246,7 +253,7 @@ class ReferenceTests(unittest.TestCase):
 
             stage = ParallelReferenceStage(
                 (ReferenceEngine("mimo-asr", {}), ReferenceEngine("deepseek-asr", {})),
-                SqliteResultCache(tmp, "asr_references"),
+                FileResultCache(tmp, "asr_references"),
                 workers=3,
             )
             progress_buf = io.StringIO()
@@ -483,7 +490,7 @@ class ReferenceTests(unittest.TestCase):
             slow = _FakeSliceRefAdapter(delay=0.2)
             stage_timeout = ParallelReferenceStage(
                 (ReferenceEngine("mimo-asr", {}),),
-                SqliteResultCache(tmp, "asr_references"),
+                FileResultCache(tmp, "asr_references"),
                 workers=1,
                 slice_timeout=0.05,
             )
@@ -498,7 +505,7 @@ class ReferenceTests(unittest.TestCase):
             # 2. Message-less transport exception falls back to exception class name
             stage_empty = ParallelReferenceStage(
                 (ReferenceEngine("deepseek-asr", {}),),
-                SqliteResultCache(tmp, "asr_references"),
+                FileResultCache(tmp, "asr_references"),
                 workers=1,
             )
             buf_empty = io.StringIO()

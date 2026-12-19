@@ -67,19 +67,21 @@ def _emit_result(result: dict) -> None:
     output_mode = result.get("output_mode", "tts-segments")
     files = {
         "finalVtt": result.get("final_vtt", ""),
-        "blocks": result.get("blocks_path", ""),
-        "log": result.get("log_path", ""),
     }
     files = {key: value for key, value in files.items() if value}
-    payload = {
+    payload: dict = {
         "contractVersion": 2,
         "success": True,
         "outputMode": output_mode,
         "files": files,
+        "blocks": result.get("blocks", []),
         "segments": result.get("segments", []),
-        "runResult": result.get("run_result", ""),
         "vadRealignmentSummary": result.get("vad_realignment_summary"),
     }
+    if result.get("final_vtt_text") is not None:
+        payload["finalVttText"] = result["final_vtt_text"]
+    if result.get("reference_profile") is not None:
+        payload["referenceProfile"] = result["reference_profile"]
     print("[PIPELINE_RESULT]" + json.dumps(
         payload, ensure_ascii=False, separators=(",", ":")
     ), flush=True)
@@ -108,6 +110,12 @@ Examples:
     parser.add_argument("vtt", nargs="?", help="Path to Chinese subtitle VTT file")
     parser.add_argument("--output", "-o", default=None,
                         help="Output directory (default: ./output/<filename>)")
+    parser.add_argument("--cache-dir", default=None,
+                        help="Optional directory for resumable file-based stage caches (ASR/LLM/TTS/UVR)")
+    parser.add_argument("--no-cache", action="store_true",
+                        help="Disable stage result caching even if --cache-dir is provided")
+    parser.add_argument("--artifacts-dir", default=None,
+                        help="Optional directory for debug/audit JSON and subtitle snapshots")
     parser.add_argument("--rate", default="+0%",
                         help="TTS speed adjustment: '+10%%' faster, '-10%%' slower (default: +0%%)")
     parser.add_argument("--speaker-rate", type=str, default=None,
@@ -449,6 +457,8 @@ def main():
         vad_max_merge_gap_sec=args.vad_max_merge_gap_sec,
         vad_split_window_sec=args.vad_split_window_sec,
         vad_split_overlap_sec=args.vad_split_overlap_sec,
+        cache_dir=None if args.no_cache else args.cache_dir,
+        artifacts_dir=args.artifacts_dir,
     )
 
     print(f"\nDone! Mode={result.get('output_mode', 'tts-segments')} "

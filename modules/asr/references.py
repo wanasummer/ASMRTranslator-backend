@@ -16,7 +16,7 @@ from ..error import ASRError, PipelineError
 from ..network import async_client
 from ..pipeline_logger import print_progress
 from ..storage import initialize_project, save_json
-from ..task_cache import ResultCache, SqliteResultCache, cache_key, file_digest, public_settings
+from ..task_cache import ResultCache, cache_key, create_result_cache, file_digest, public_settings
 from ..vad.contracts import AsrSlice
 from ..vad.models import SpeechRegion
 from ..vad.timeline import speech_bounds_ms
@@ -1017,5 +1017,8 @@ def create_reference_stage(
     engines: tuple[ReferenceEngine, ...],
     output_dir: str,
     workers: int,
+    *,
+    cache_dir: str | None = None,
 ) -> ParallelReferenceStage:
-    return ParallelReferenceStage(engines, SqliteResultCache(output_dir, "asr_references"), workers)
+    del output_dir
+    return ParallelReferenceStage(engines, create_result_cache(cache_dir, "asr_references"), workers)

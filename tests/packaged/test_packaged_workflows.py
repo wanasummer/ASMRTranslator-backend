@@ -59,12 +59,15 @@ class PackagedWorkflowTests(PackagedSidecarTestCase):
 
         # 1. Main pipeline produces v2 tts-segments handoff (audio mixdown/HQ/ID3 live in Rust)
         #    Run with inject_env=False so PATH only has System32 and ASMR_FFMPEG_DIR is unset.
+        cache_dir = self.temp_root / "pipeline_cache"
         res = self.run_sidecar(
             [
                 str(fixture.source_mp3),
                 str(fixture.source_lrc),
                 "--output",
                 str(out_dir),
+                "--cache-dir",
+                str(cache_dir),
                 "--llm-kwargs",
                 json.dumps(self.llm_kwargs(), ensure_ascii=False),
                 "--tts-backend",
@@ -79,11 +82,12 @@ class PackagedWorkflowTests(PackagedSidecarTestCase):
         self.assertEqual(result.get("contractVersion"), 2)
         self.assertEqual(result.get("outputMode"), "tts-segments")
 
-        db_path = fixture.project_dir / "generated" / "project.sqlite3"
-        self.assertTrue(db_path.is_file())
-        self.assertTrue(contains(out_dir / "debug/_parsed_vtt.json"))
+        # Zero SQLite created by the standalone Python sidecar.
+        self.assertFalse((fixture.project_dir / "generated" / "project.sqlite3").exists())
+        self.assertGreater(len(result.get("blocks") or []), 0)
         self.assertFalse((out_dir / "output.mp3").exists())
         self.assertFalse((out_dir / "output.wav").exists())
+        self.assertTrue(cache_dir.is_dir())
 
         segments = result.get("segments") or []
         self.assertGreater(len(segments), 0)

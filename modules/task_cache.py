@@ -3,11 +3,15 @@
 Only successful records are reusable. Failed units are retried on the next run.
 Credentials never appear in serialized configuration or audit messages.
 """
+from __future__ import annotations
 
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import tempfile
+import time
 from typing import Any, Protocol
 
 from .error import safe_detail
@@ -48,43 +52,91 @@ class ResultCache(Protocol):
     def fail(self, key: str, error: Exception) -> None: ...
 
 
-class SqliteResultCache:
-    """Content-addressed records, committed atomically in the project database."""
-
-    def __init__(self, work_dir: str, namespace: str = "default"):
-        from .storage import address, initialize_project
-        initialize_project(work_dir)
-        target = address(Path(work_dir) / "cache")
-        self.store, self.scope = target.store, target.scope
-        prefix = target.key.rsplit("/", 1)[0] + "/" if "/" in target.key else ""
-        self.namespace = prefix + namespace
+class NullResultCache:
+    """No-op cache used when caching is disabled or no cache directory is provided."""
 
     def load(self, key: str) -> Any:
-        row = self.store.run_operation(
-            lambda connection: connection.execute(
-                "SELECT payload FROM cache_entries WHERE scope=? AND namespace=? AND cache_key=? AND status='succeeded'",
-                (self.scope, self.namespace, key),
-            ).fetchone()
-        )
-        return json.loads(row[0]) if row else None
+        del key
+        return None
+
+    def save(self, key: str, result: Any) -> None:
+        del key, result
+
+    def fail(self, key: str, error: Exception) -> None:
+        del key, error
+
+
+def _safe_namespace(namespace: str) -> Path:
+    parts = [re.sub(r"[^A-Za-z0-9._-]+", "_", part).strip("._") or "default"
+             for part in Path(namespace).parts if part not in ("", ".", "..", "/", "\\")]
+    return Path(*parts) if parts else Path("default")
+
+
+class FileResultCache:
+    """Atomic JSON file cache under `<cache_dir>/<namespace>/<key>.json`."""
+
+    def __init__(self, cache_dir: str | Path, namespace: str = "default"):
+        self.root = Path(cache_dir).resolve() / _safe_namespace(namespace)
+        self.namespace = namespace
+
+    def _entry_path(self, key: str) -> Path:
+        safe_key = re.sub(r"[^A-Za-z0-9._-]+", "_", str(key))
+        return self.root / f"{safe_key}.json"
+
+    def load(self, key: str) -> Any:
+        path = self._entry_path(key)
+        if not path.is_file() or path.is_symlink():
+            return None
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(record, dict) or record.get("status") != "succeeded":
+            return None
+        return record.get("payload")
 
     def _write(self, key: str, status: str, value: Any) -> None:
-        from .storage import encode_json
-        import time
-        encoded = encode_json(value).decode("utf-8")
-        self.store.run_operation(
-            lambda connection: connection.execute(
-                """INSERT INTO cache_entries(scope,namespace,cache_key,status,payload,updated_at)
-                VALUES(?,?,?,?,?,?) ON CONFLICT(scope,namespace,cache_key) DO UPDATE SET
-                status=excluded.status,payload=excluded.payload,updated_at=excluded.updated_at""",
-                (self.scope, self.namespace, key, status, encoded, time.time_ns() // 1_000_000),
-            )
-        )
+        self.root.mkdir(parents=True, exist_ok=True)
+        path = self._entry_path(key)
+        encoded = json.dumps(
+            {"status": status, "payload": value, "updated_at": time.time_ns() // 1_000_000},
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{path.stem}.", dir=str(self.root))
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(encoded)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_name, path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     def save(self, key: str, result: Any) -> None:
         self._write(key, "succeeded", result)
 
     def fail(self, key: str, error: Exception) -> None:
         descriptor = getattr(error, "descriptor", None)
-        self._write(key, "failed", {"code": getattr(descriptor, "code", ""), "detail": safe_detail(error),
-                                  "context": public_settings(getattr(error, "context", {}))})
+        self._write(
+            key,
+            "failed",
+            {
+                "code": getattr(descriptor, "code", ""),
+                "detail": safe_detail(error),
+                "context": public_settings(getattr(error, "context", {})),
+            },
+        )
+
+
+def create_result_cache(cache_dir: str | Path | None, namespace: str = "default") -> ResultCache:
+    """Create a file-backed cache when `cache_dir` is supplied, else a no-op cache."""
+    if cache_dir is None or not str(cache_dir).strip():
+        return NullResultCache()
+    return FileResultCache(cache_dir, namespace)

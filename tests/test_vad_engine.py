@@ -1,5 +1,5 @@
 from io import StringIO
-from modules.storage import read_text, read_json, contains, address
+from modules.storage import read_text, read_json, contains
 """Tests for modules.vad.engine — create_vad fallback + FSMNVAD wiring + io.
 
 Run from the project root:  python -m unittest tests.test_vad_engine
