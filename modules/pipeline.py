@@ -62,7 +62,6 @@ class PipelineConfig:
     asr_references: tuple[dict[str, Any], ...] = ()
     llm_kwargs: dict[str, Any] | None = None
     script_path: str | None = None
-    script_id: str | None = None
     uvr_enabled: bool = False
     uvr_endpoint: str = "http://127.0.0.1:8008"
 
@@ -135,7 +134,6 @@ def run_pipeline_with_config(
         config.asr_kwargs,
         list(config.asr_references),
         config.llm_kwargs,
-        script_id=config.script_id,
         script_path=config.script_path,
     )
     detect_enabled = detect_eligible(
@@ -516,7 +514,6 @@ def run_pipeline(
     uvr_endpoint: str = "http://127.0.0.1:8008",
     asr_references: list[dict] | None = None,
     script_path: str | None = None,
-    script_id: str | None = None,
 ) -> dict:
     """Compatibility wrapper building ``PipelineConfig`` and invoking ``run_pipeline_with_config``."""
     del speaker_refs
@@ -598,7 +595,6 @@ def run_pipeline(
             asr_references=tuple(asr_references or ()),
             llm_kwargs=llm_kwargs,
             script_path=script_path,
-            script_id=script_id,
             uvr_enabled=uvr_enabled,
             uvr_endpoint=uvr_endpoint,
         ),

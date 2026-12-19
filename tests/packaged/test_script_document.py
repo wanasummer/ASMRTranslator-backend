@@ -8,15 +8,6 @@ from .harness import PackagedSidecarTestCase, _extract_multipart_field
 
 
 class PackagedScriptTests(PackagedSidecarTestCase):
-    def test_word_import_without_office(self):
-        path = self.temp_root / "台本.docx"
-        with ZipFile(path, "w") as archive:
-            archive.writestr("word/document.xml", '<document><p><t>先輩。</t></p></document>')
-        result = self.run_sidecar(["--import-script"], stdin={
-            "path": str(path), "outputDir": str(self.temp_root / "generated"),
-        })
-        self.assertEqual(json.loads(result.stdout)["script"]["preview"], "先輩。")
-
     def test_two_recognizers_and_script_match_through_cli(self):
         fixture = self.create_user_project()
         output = fixture.project_dir / "generated" / "assets" / "台本校对"

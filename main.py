@@ -183,10 +183,7 @@ Examples:
                         help="Optional custom translation/optimization prompt injected into "
                              "LLM per-segment processing (overrides translation_prompt inside "
                              "--llm-kwargs).")
-    parser.add_argument("--import-script", action="store_true", help="Import a script from JSON stdin {path, outputDir}")
-    script = parser.add_mutually_exclusive_group()
-    script.add_argument("--script-id", help="Project-local script document ID")
-    script.add_argument("--script-path", help="Import a TXT, Markdown or DOCX script for ASR proofreading")
+    parser.add_argument("--script-path", help="Path to a TXT, Markdown or DOCX script for ASR proofreading")
     parser.add_argument("--asr-references", help="JSON array of additional {backend, kwargs} engines, or - for stdin")
     parser.add_argument("--asr-backend", type=str, default="fish-asr",
                         choices=get_available_asr_backends(),
@@ -252,15 +249,12 @@ def main():
     parser = build_parser()
     args = parser.parse_args()
 
-    if args.import_script or args.synthesize_segment or args.subtitle_llm or args.recognize_segment or args.voice_admin:
+    if args.synthesize_segment or args.subtitle_llm or args.recognize_segment or args.voice_admin:
         from contextlib import redirect_stdout
         try:
             payload = json.load(sys.stdin)
             with redirect_stdout(sys.stderr):
-                if args.import_script:
-                    from modules.script_document import import_script
-                    result = {"success": True, "script": import_script(payload["path"], payload["outputDir"])}
-                elif args.synthesize_segment:
+                if args.synthesize_segment:
                     from modules.tts.atomic import synthesize_segment_payload
                     result = synthesize_segment_payload(payload)
                 elif args.subtitle_llm:
@@ -497,7 +491,6 @@ def main():
         asr_backend=args.asr_backend,
         asr_references=references,
         script_path=args.script_path,
-        script_id=args.script_id,
         asr_max_concurrent=args.asr_max_concurrent,
         vad_enabled=not args.no_vad,
         detect_enabled=args.detect_stage,

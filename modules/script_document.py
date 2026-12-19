@@ -1,14 +1,12 @@
-"""Read text and Word scripts into immutable, project-local documents."""
+"""Read text and Word scripts directly into immutable line tuples."""
 from __future__ import annotations
 
-import hashlib
 import io
 import re
 from pathlib import Path
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
-from .storage import initialize_project
 from .text_decoder import decode_text
 
 MAX_BYTES = 16 * 1024 * 1024
@@ -60,27 +58,11 @@ def extract_lines(data: bytes, suffix: str) -> tuple[str, ...]:
     return lines
 
 
-def import_script(path: str, output_dir: str) -> dict:
+def read_script_file(path: str) -> tuple[str, ...]:
+    """Read and validate a TXT, Markdown, or DOCX script directly from disk."""
     source = Path(path)
     with source.open("rb") as stream:
         data = stream.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise ScriptError("台本文件不能超过 16 MiB")
-    suffix = source.suffix.lower()
-    digest = hashlib.sha256(suffix.encode() + b"\0" + data).hexdigest()
-    store = initialize_project(output_dir)
-    key = f"scripts/{digest}"
-    store.put("", key + "/source" + suffix, data, "application/octet-stream")
-    lines = extract_lines(data, suffix)
-    text = "\n".join(lines)
-    store.put("", key + "/text", text.encode(), "text/plain")
-    return {"id": digest, "name": source.name, "lineCount": len(lines), "preview": text[:360]}
-
-
-def load_script(output_dir: str, script_id: str) -> tuple[str, ...]:
-    if not re.fullmatch("[0-9a-f]{64}", script_id):
-        raise ScriptError("台本编号无效")
-    data = initialize_project(output_dir).get("", f"scripts/{script_id}/text")
-    if not data:
-        raise ScriptError("项目中找不到台本，请重新导入")
-    return tuple(data.decode().splitlines())
+    return extract_lines(data, source.suffix.lower())
