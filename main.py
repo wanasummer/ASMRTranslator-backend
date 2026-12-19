@@ -34,21 +34,24 @@ def _load_dotenv(env_path=None):
         env_path = os.path.join(os.path.expanduser("~"), ".asmrts")
     if not os.path.exists(env_path):
         return
-    with open(env_path, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, _, value = line.partition("=")
-            key = key.strip()
-            value = value.strip()
-            # Strip surrounding quotes if present
-            if len(value) > 1 and value[0] == value[-1] and value[0] in ('"', "'"):
-                value = value[1:-1]
-            os.environ.setdefault(key, value)
+    try:
+        with open(env_path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                key = key.strip()
+                value = value.strip()
+                # Strip surrounding quotes if present
+                if len(value) > 1 and value[0] == value[-1] and value[0] in ('"', "'"):
+                    value = value[1:-1]
+                os.environ.setdefault(key, value)
+    except OSError:
+        return
 
 
-# Ensure project root is in path (dotenv is loaded only on CLI execution in main())
+# Ensure project root is in path (CLI stays independent of user desktop .asmrts files)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from modules.asr.factory import get_available_asr_backends
@@ -215,7 +218,6 @@ Examples:
 
 def main():
     _configure_stdio_utf8()
-    _load_dotenv()
     parser = build_parser()
     args = parser.parse_args()
 
