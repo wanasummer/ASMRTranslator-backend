@@ -1,10 +1,8 @@
-"""TTS voice-administration protocol and CLI dispatcher."""
+"""Stateless JSON TTS voice-administration protocol."""
 from __future__ import annotations
 
 import asyncio
-import json
 import os
-import sys
 from typing import Any, Mapping, Protocol, runtime_checkable
 
 from .factory import create_tts
@@ -15,10 +13,6 @@ class VoiceAdminCapability(Protocol):
     """Structural contract for TTS adapters exposing voice catalog/lifecycle operations."""
 
     def get_available_voices(self) -> list[Any]: ...
-
-
-def _parse_kwargs(raw: str | None) -> dict[str, Any]:
-    return json.loads(raw) if raw else {}
 
 
 def run_voice_admin_payload(
@@ -164,159 +158,3 @@ def run_voice_admin_payload(
         }
 
     raise ValueError(f"不支持的音色管理操作: {action}")
-
-
-def try_dispatch_voice_cli(args) -> int | None:
-    """Handle legacy voice catalog/management CLI flags. Returns exit code or None."""
-    if args.list_tts_voices:
-        adapter = create_tts(args.tts_backend, **_parse_kwargs(args.tts_backend_kwargs))
-        voices = [vars(v) for v in adapter.get_available_voices()]
-        print(json.dumps(voices, ensure_ascii=False))
-        return 0
-
-    if args.design_voice:
-        if not args.design_prompt or not args.design_preview_text:
-            print(
-                "Error: --design-voice 需要 --design-prompt 和 --design-preview-text",
-                file=sys.stderr,
-            )
-            return 1
-        if args.output and os.path.isdir(args.output):
-            print(f"Error: --output 指向了目录，应为文件路径: {args.output}", file=sys.stderr)
-            return 1
-        try:
-            kwargs = _parse_kwargs(args.tts_backend_kwargs)
-            trial = os.path.abspath(args.output) if args.output else os.path.join(os.getcwd(), "minimax_trial.mp3")
-            result = run_voice_admin_payload({
-                "backend": "minimax-tts",
-                "action": "design",
-                "kwargs": kwargs,
-                "params": {
-                    "prompt": args.design_prompt,
-                    "preview_text": args.design_preview_text,
-                    "output_path": trial,
-                    "voice_id": args.design_voice_id or None,
-                },
-            })
-        except Exception as e:
-            print(f"Error: {e}", file=sys.stderr)
-            return 1
-        print(json.dumps({"voice_id": result["voice_id"], "trial_audio": result["trial_audio"]}, ensure_ascii=False))
-        return 0
-
-    if args.clone_voice:
-        try:
-            if not args.clone_file or not os.path.exists(args.clone_file):
-                raise ValueError("--clone-voice 需要有效的 --clone-file 音频路径")
-            kwargs = _parse_kwargs(args.tts_backend_kwargs)
-            demo = os.path.abspath(args.output) if args.output else os.path.join(os.getcwd(), "minimax_clone_demo.mp3")
-            result = run_voice_admin_payload({
-                "backend": "minimax-tts",
-                "action": "clone",
-                "kwargs": kwargs,
-                "params": {
-                    "file_path": args.clone_file,
-                    "voice_id": args.clone_voice_id or None,
-                    "text": args.clone_text or "",
-                    "prompt_file": args.clone_prompt_file or "",
-                    "prompt_text": args.clone_prompt_text or "",
-                    "text_validation": args.clone_text_validation or None,
-                    "accuracy": args.clone_accuracy,
-                    "need_noise_reduction": args.clone_noise_reduction,
-                    "need_volume_normalization": args.clone_volume_normalization,
-                    "output_path": demo,
-                },
-            })
-        except Exception as e:
-            print(f"Error: {e}", file=sys.stderr)
-            return 1
-        print(json.dumps({"voice_id": result["voice_id"], "demo_audio": result["demo_audio"]}, ensure_ascii=False))
-        return 0
-
-    if args.list_voices:
-        try:
-            kwargs = _parse_kwargs(args.tts_backend_kwargs)
-            result = run_voice_admin_payload({"backend": "minimax-tts", "action": "list_owned", "kwargs": kwargs})
-        except Exception as e:
-            print(f"Error: {e}", file=sys.stderr)
-            return 1
-        print(json.dumps({"voices": result["voices"]}, ensure_ascii=False))
-        return 0
-
-    if args.delete_voice:
-        try:
-            vtype = getattr(args, "delete_voice_type", "") or "voice_cloning"
-            kwargs = _parse_kwargs(args.tts_backend_kwargs)
-            run_voice_admin_payload({
-                "backend": "minimax-tts",
-                "action": "delete",
-                "kwargs": kwargs,
-                "params": {"voice_id": args.delete_voice, "voice_type": vtype},
-            })
-        except Exception as e:
-            print(f"Error: {e}", file=sys.stderr)
-            return 1
-        print(json.dumps({"ok": True}, ensure_ascii=False))
-        return 0
-
-    if args.list_fish_voices or args.delete_fish_voice:
-        try:
-            kwargs = _parse_kwargs(args.tts_backend_kwargs)
-            if args.delete_fish_voice:
-                run_voice_admin_payload({
-                    "backend": "fish-audio",
-                    "action": "delete",
-                    "kwargs": kwargs,
-                    "params": {"voice_id": args.delete_fish_voice},
-                })
-                result = {"ok": True}
-            else:
-                res = run_voice_admin_payload({"backend": "fish-audio", "action": "list_owned", "kwargs": kwargs})
-                result = {"voices": res["voices"]}
-        except Exception as e:
-            print(f"Error: {e}", file=sys.stderr)
-            return 1
-        print(json.dumps(result, ensure_ascii=False))
-        return 0
-
-    if args.design_fish_voice or args.clone_fish_voice:
-        try:
-            kwargs = _parse_kwargs(args.tts_backend_kwargs)
-            if args.design_fish_voice:
-                preview = os.path.abspath(args.output or "fish_voice_design.wav")
-                res = run_voice_admin_payload({
-                    "backend": "fish-audio",
-                    "action": "design",
-                    "kwargs": kwargs,
-                    "params": {
-                        "title": args.fish_voice_title,
-                        "instruction": args.fish_design_instruction,
-                        "description": args.fish_voice_description,
-                        "preview_text": args.fish_preview_text,
-                        "language": args.fish_language,
-                        "output_path": preview,
-                    },
-                })
-                res.pop("success", None)
-                result = res
-            else:
-                res = run_voice_admin_payload({
-                    "backend": "fish-audio",
-                    "action": "clone",
-                    "kwargs": kwargs,
-                    "params": {
-                        "title": args.fish_voice_title,
-                        "file_path": args.fish_clone_file,
-                        "description": args.fish_voice_description,
-                        "preview_text": args.fish_preview_text,
-                    },
-                })
-                res.pop("success", None)
-                result = res
-        except Exception as e:
-            print(f"Error: {e}", file=sys.stderr)
-            return 1
-        print(json.dumps(result, ensure_ascii=False))
-        return 0
-
-    return None

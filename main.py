@@ -131,8 +131,6 @@ Examples:
     parser.add_argument("--tts-pitch", default="+0Hz",
                         help="TTS pitch adjustment: '+10Hz' higher, '-20Hz' lower "
                              "(default: +0Hz). Only Edge TTS supports pitch.")
-    parser.add_argument("--list-tts-voices", action="store_true",
-                        help="Print the available voices for --tts-backend as JSON and exit")
     parser.add_argument("--capabilities", action="store_true",
                         help="Print static registered backend capabilities (ASR/TTS/VAD/detect/LLM) as JSON and exit")
     parser.add_argument("--check-vad-runtime", action="store_true",
@@ -142,68 +140,6 @@ Examples:
     parser.add_argument("--export-high-quality", metavar="RECIPE", help=argparse.SUPPRESS)
     parser.add_argument("--preflight", action="store_true",
                         help=argparse.SUPPRESS)
-    parser.add_argument("--design-voice", action="store_true",
-                        help="MiniMax 音色设计：按文本描述生成自定义音色并试听，打印 "
-                             "{\"voice_id\",\"trial_audio\"} 后退出（需 --design-prompt / "
-                             "--design-preview-text / --tts-backend-kwargs 的 api_key）")
-    parser.add_argument("--design-prompt", type=str, default="",
-                        help="音色设计：音色描述文本")
-    parser.add_argument("--design-preview-text", type=str, default="",
-                        help="音色设计：试听音频文本（≤500 字符）")
-    parser.add_argument("--design-voice-id", type=str, default="",
-                        help="音色设计：自定义生成音色 ID（可选，留空自动生成）")
-    parser.add_argument("--clone-voice", action="store_true",
-                        help="MiniMax 音色快速复刻：上传音频并复刻音色，打印 "
-                             "{\"voice_id\",\"demo_audio\"} 后退出（需 --clone-file / "
-                             "--tts-backend-kwargs 的 api_key；可选 --clone-voice-id）")
-    parser.add_argument("--clone-file", type=str, default="",
-                        help="音色复刻：待复刻音频路径（mp3/m4a/wav，10s-5min，≤20MB）")
-    parser.add_argument("--clone-voice-id", type=str, default="",
-                        help="音色复刻：自定义克隆音色 ID（8-256 位、字母开头；"
-                             "缺省自动生成）")
-    parser.add_argument("--clone-text", type=str, default="",
-                        help="音色复刻：复刻试听文本（≤1000 字符，可选；提供时按 T2A 计费）")
-    parser.add_argument("--clone-prompt-file", type=str, default="",
-                        help="音色复刻：增强相似度的示例音频（mp3/m4a/wav，<8s，可选）")
-    parser.add_argument("--clone-prompt-text", type=str, default="",
-                        help="音色复刻：增强示例音频的对应文本（需与示例音频同时提供）")
-    parser.add_argument("--clone-text-validation", type=str, default="",
-                        help="音色复刻：主参考音频的预期文本（≤200 字符，可选）")
-    parser.add_argument("--clone-accuracy", type=float, default=None,
-                        help="音色复刻：ASR 文本相似度阈值 [0,1]（默认 0.7）")
-    parser.add_argument("--clone-noise-reduction", action="store_true",
-                        help="音色复刻：开启参考音频降噪")
-    parser.add_argument("--clone-volume-normalization", action="store_true",
-                        help="音色复刻：开启参考音频音量归一化")
-    parser.add_argument("--list-voices", action="store_true",
-                        help="MiniMax 音色管理：列出用户自己生成的全部音色，打印 "
-                             "{\"voices\":[...]} 后退出（仅用户音色，不含系统音色）")
-    parser.add_argument("--delete-voice", type=str, default="",
-                        help="MiniMax 音色管理：删除指定 voice_id（配合 "
-                             "--delete-voice-type voice_cloning|voice_generation）")
-    parser.add_argument("--delete-voice-type", type=str, default="voice_cloning",
-                        choices=["voice_cloning", "voice_generation"],
-                        help="音色删除类型（默认 voice_cloning）")
-    parser.add_argument("--list-fish-voices", action="store_true",
-                        help="Fish Audio 音色管理：列出当前账号拥有的全部音色")
-    parser.add_argument("--delete-fish-voice", type=str, default="",
-                        help="Fish Audio 音色管理：删除指定 reference_id")
-    parser.add_argument("--design-fish-voice", action="store_true",
-                        help="Fish Audio 音色设计：生成候选并保存为私人音色")
-    parser.add_argument("--clone-fish-voice", action="store_true",
-                        help="Fish Audio 音色克隆：从参考音频创建私人音色")
-    parser.add_argument("--fish-voice-title", type=str, default="",
-                        help="Fish Audio 新音色名称")
-    parser.add_argument("--fish-voice-description", type=str, default="",
-                        help="Fish Audio 音色描述")
-    parser.add_argument("--fish-design-instruction", type=str, default="",
-                        help="Fish Audio 音色设计提示词")
-    parser.add_argument("--fish-preview-text", type=str, default="",
-                        help="Fish Audio 音色设计试听文本或克隆音频对应文本")
-    parser.add_argument("--fish-language", type=str, default="zh",
-                        help="Fish Audio 音色设计语言提示（zh/en/ja）")
-    parser.add_argument("--fish-clone-file", type=str, default="",
-                        help="Fish Audio 音色克隆参考音频")
     parser.add_argument("--tts-max-concurrent", type=int, default=0,
                         help="Max global concurrent TTS requests (0 = auto)")
     parser.add_argument("--split-workers", type=int, default=0,
@@ -465,11 +401,6 @@ def main():
         }
         print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), flush=True)
         sys.exit(0)
-
-    from modules.tts.voice_admin import try_dispatch_voice_cli
-    voice_exit = try_dispatch_voice_cli(args)
-    if voice_exit is not None:
-        sys.exit(voice_exit)
 
     # Validate inputs. The subtitle (vtt) is optional — without it the ASR engine
     # generates subtitles from the audio (requires --asr-kwargs).
