@@ -40,9 +40,8 @@ class RunResultAssetIdentityTest(unittest.TestCase):
             (work / 'output.mp3').write_bytes(b'mp3')
             save_json(work / 'debug/_parsed_vtt.json', [])
             save_text(work / 'llm_subtitles/final.vtt', 'WEBVTT\n')
-            with patch.dict(os.environ, {'ASMR_ASSET_ID':'asset-stable-1'}):
-                record_run(str(work), 'running', str(source))
-                record_run(str(work), 'succeeded', str(source))
+            record_run(str(work), 'running', str(source), asset_id='asset-stable-1')
+            record_run(str(work), 'succeeded', str(source), asset_id='asset-stable-1')
             self.assertEqual(latest(work)['assetId'], 'asset-stable-1')
             with address(work / 'run').store.connect() as connection:
                 self.assertEqual(connection.execute('SELECT count(*) FROM runs').fetchone()[0], 2)

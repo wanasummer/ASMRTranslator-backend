@@ -37,26 +37,26 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
                 audio.setsampwidth(2)
                 audio.setframerate(24000)
                 audio.writeframes(b"\0\0" * 80)
-            config = {"ttsBackend": "common-tts", "commonTtsBaseUrl": "http://plugin",
-                "commonTtsManifest": manifest, "commonTtsParameters": {}, "probeOnly": False}
+            config = {"tts_backend": "common-tts", "common_tts_base_url": "http://plugin",
+                "common_tts_manifest": manifest, "common_tts_parameters": {}, "probe_only": False}
             with patch("modules.tts.common_tts_adapter.async_client",
                        side_effect=lambda **_: httpx.AsyncClient(transport=httpx.MockTransport(health))):
                 # Neither a text-only configuration nor a fixed reference implies
                 # that the slicing stage has already produced the original speech.
                 for parameters in ({}, {"reference": str(reference)}):
-                    result = await preflight.run_preflight_check("tts", {**config, "commonTtsParameters": parameters})
+                    result = await preflight.run_preflight_check("tts", {**config, "common_tts_parameters": parameters})
                     self.assertTrue(result.success, result.message)
             with patch("modules.tts.common_tts_adapter.async_client") as network:
                 result = await preflight.run_preflight_check("tts", {**config,
-                    "commonTtsManifest": {**manifest, "execution": {"max_upload_bytes": 1}},
-                    "commonTtsParameters": {"reference": str(reference)}})
+                    "common_tts_manifest": {**manifest, "execution": {"max_upload_bytes": 1}},
+                    "common_tts_parameters": {"reference": str(reference)}})
             self.assertFalse(result.success)
             self.assertIn("max_upload_bytes", result.message)
             network.assert_not_called()
             reference.unlink()
             with patch("modules.tts.common_tts_adapter.async_client") as network:
                 result = await preflight.run_preflight_check("tts", {**config,
-                    "commonTtsParameters": {"reference": str(reference)}})
+                    "common_tts_parameters": {"reference": str(reference)}})
             self.assertFalse(result.success)
             network.assert_not_called()
         self.assertEqual(requests, ["/health", "/health"])
@@ -77,15 +77,15 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
         })))
         with patch("modules.tts.common_tts_adapter.async_client", return_value=client):
             probe = await preflight.run_preflight_check("tts", {
-                "ttsBackend": "common-tts", "commonTtsBaseUrl": "http://127.0.0.1:8004",
-                "commonTtsManifest": manifest, "commonTtsParameters": {"reference_audio": "", "reference_text": ""},
-                "probeOnly": True,
+                "tts_backend": "common-tts", "common_tts_base_url": "http://127.0.0.1:8004",
+                "common_tts_manifest": manifest, "common_tts_parameters": {"reference_audio": "", "reference_text": ""},
+                "probe_only": True,
             })
             self.assertTrue(probe.success, probe.message)
             full = await preflight.run_preflight_check("tts", {
-                "ttsBackend": "common-tts", "commonTtsBaseUrl": "http://127.0.0.1:8004",
-                "commonTtsManifest": manifest, "commonTtsParameters": {"reference_audio": "", "reference_text": ""},
-                "probeOnly": False,
+                "tts_backend": "common-tts", "common_tts_base_url": "http://127.0.0.1:8004",
+                "common_tts_manifest": manifest, "common_tts_parameters": {"reference_audio": "", "reference_text": ""},
+                "probe_only": False,
             })
             self.assertFalse(full.success)
             self.assertIn("reference_audio", full.message)
@@ -93,7 +93,7 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
     async def test_subtitles_only_never_checks_tts_services(self):
         with patch("edge_tts.list_voices", new_callable=AsyncMock) as voices, \
                 patch("modules.preflight.httpx.AsyncClient") as client:
-            result = await preflight.run_preflight_check("tts", {"ttsBackend": "subtitles-only"})
+            result = await preflight.run_preflight_check("tts", {"tts_backend": "subtitles-only"})
         self.assertTrue(result.success)
         voices.assert_not_awaited()
         client.assert_not_called()
@@ -101,7 +101,7 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
     async def test_dispatches_a_supported_check(self):
         probe = AsyncMock()
         with patch.dict(preflight._CHECKS, {"llm": probe}, clear=True):
-            result = await preflight.run_preflight_check("llm", {"llmProvider": "openai"})
+            result = await preflight.run_preflight_check("llm", {"llm_provider": "openai"})
 
         self.assertTrue(result.success)
         self.assertEqual(result.message, "配置正确，服务连接正常")

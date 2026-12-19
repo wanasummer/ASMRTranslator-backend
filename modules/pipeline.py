@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from datetime import datetime
 import os
 from pathlib import Path
-import shutil
 import time
 from typing import Any, Optional
 
@@ -96,7 +95,6 @@ def _run_subtitles_only_export(
         print(f"       [proofreading-warn] {msg}")
         proofreading_warnings.append(msg)
     run_result = _required_stage("OUTPUT_WRITE_DENIED", run_results.record_run, output_dir, "succeeded", audio_path, output_mode="subtitles-only")
-    shutil.rmtree(Path(output_dir) / "arrangement/runs", ignore_errors=True)
     print_progress("subtitle.export", "正在生成最终字幕", 1, 1)
     elapsed = time.time() - start_time
     if proofreading_warnings:
@@ -447,7 +445,6 @@ def run_pipeline_with_config(
                 raise ExportError(descriptor("SUBTITLE_FINAL_EMPTY"), detail=str(error), cause=error) from error
 
             result["run_result"] = _required_stage("OUTPUT_WRITE_DENIED", run_results.record_run, output_dir, "succeeded", audio_path)
-            shutil.rmtree(Path(output_dir) / "arrangement/runs", ignore_errors=True)
             return result
     except Exception as raw_error:
         import traceback

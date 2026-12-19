@@ -37,53 +37,6 @@ class PreflightResult:
         return {"success": self.success, "message": self.message}
 
 
-_CAMEL_TO_SNAKE: tuple[tuple[str, str], ...] = (
-    ("llmProvider", "llm_provider"),
-    ("llmBaseUrl", "llm_base_url"),
-    ("llmApiKey", "llm_api_key"),
-    ("llmModel", "llm_model"),
-    ("ttsBackend", "tts_backend"),
-    ("fishModel", "fish_model"),
-    ("minimaxModel", "minimax_model"),
-    ("asrEngine", "asr_engine"),
-    ("asrApiKey", "asr_api_key"),
-    ("qwenAsrApiKey", "qwen_asr_api_key"),
-    ("qwenAsrWorkspaceId", "qwen_asr_workspace_id"),
-    ("mimoAsrApiKey", "mimo_asr_api_key"),
-    ("deepseekAsrApiKey", "deepseek_asr_api_key"),
-    ("asrBaseUrl", "asr_base_url"),
-    ("asrPort", "asr_port"),
-    ("asrCustomApiKey", "asr_custom_api_key"),
-    ("chickenRiceBaseUrl", "chicken_rice_base_url"),
-    ("chickenRicePort", "chicken_rice_port"),
-    ("chickenRiceApiKey", "chicken_rice_api_key"),
-    ("chickenRiceTranslationEnabled", "chicken_rice_translation_enabled"),
-    ("chickenRiceVadEnabled", "chicken_rice_vad_enabled"),
-    ("probeOnly", "probe_only"),
-    ("commonTtsManifest", "common_tts_manifest"),
-    ("commonTtsBaseUrl", "common_tts_base_url"),
-    ("commonTtsApiKey", "common_tts_api_key"),
-    ("commonTtsParameters", "common_tts_parameters"),
-    ("edgeVoice", "edge_voice"),
-    ("fishApiKey", "fish_api_key"),
-    ("fishReferenceId", "fish_reference_id"),
-    ("minimaxApiKey", "minimax_api_key"),
-    ("minimaxVoice", "minimax_voice"),
-    ("mimoApiKey", "mimo_api_key"),
-    ("qwenAlignEndpoint", "qwen_align_endpoint"),
-    ("uvrEndpoint", "uvr_endpoint"),
-)
-
-
-def _normalize_config(raw: Mapping[str, Any]) -> dict[str, Any]:
-    """Normalize boundary config payloads onto canonical backend snake_case keys."""
-    normalized = dict(raw)
-    for camel, snake in _CAMEL_TO_SNAKE:
-        if snake not in normalized and camel in normalized:
-            normalized[snake] = normalized[camel]
-    return normalized
-
-
 def _text(config: Mapping[str, Any], key: str) -> str:
     value = config.get(key, "")
     return str(value).strip() if value is not None else ""
@@ -231,7 +184,7 @@ async def run_preflight_check(service: str, config: Mapping[str, Any]) -> Prefli
     if check is None:
         return PreflightResult(False, f"不支持的预检服务：{service or '未指定'}")
     try:
-        await check(_normalize_config(config))
+        await check(dict(config))
         return PreflightResult(True, "本地 ASMR VAD 模型已就绪" if service == "vad" else "配置正确，服务连接正常")
     except PreflightError as exc:
         return PreflightResult(False, str(exc))

@@ -1,9 +1,7 @@
 """Explicit run lifecycle records; exports never infer success from logs."""
-import os
 from pathlib import Path
 import time
 from uuid import uuid4
-from .app_version import APP_VERSION
 from .storage import address, contains, delete_document, encode_json, StorageError
 
 
@@ -45,15 +43,12 @@ def record_run(output_dir: str, status: str, audio_path: str = '', asset_id: str
             if contains(work / 'debug/high_quality_export.json'):
                 files['highQualityRecipe'] = 'debug/high_quality_export.json'
         record.update({
-            'contractVersion': 1, 'appVersion': APP_VERSION,
-            'assetId': asset_id or os.environ.get('ASMR_ASSET_ID', '') or target.scope or work.name,
+            'contractVersion': 1,
+            'assetId': asset_id or target.scope or work.name,
             'source': {'audioPath': str(source), 'size': stat.st_size,
                        'modifiedAt': stat.st_mtime_ns // 1_000_000},
             'files': files, 'completedAt': time.time_ns() // 1_000_000,
         })
-        project_root = target.store.root.parent if target.store.root.name == 'generated' else target.store.root
-        if source.is_relative_to(project_root):
-            record['source']['projectRelativePath'] = source.relative_to(project_root).as_posix()
     with target.store.connect() as connection:
         connection.execute('INSERT INTO runs(id,scope,kind,status,payload,updated_at) VALUES(?,?,?,?,?,?)',
                            (uuid4().hex, target.scope, 'pipeline', status, encode_json(record).decode('utf-8'),

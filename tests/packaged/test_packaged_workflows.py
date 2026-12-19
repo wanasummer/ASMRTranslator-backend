@@ -20,18 +20,18 @@ class PackagedWorkflowTests(PackagedSidecarTestCase):
 
     def test_preflight_protocol_and_custom_stub_route_extensibility(self) -> None:
         config = {
-            "llmProvider": "openai",
-            "llmBaseUrl": f"{self.stub.base_url}/v1",
-            "llmApiKey": "cleanroom-llm-key",
-            "llmModel": "gpt-4o-mini",
-            "asrEngine": "common-asr",
-            "asrBaseUrl": f"{self.stub.base_url}/asr",
-            "asrPort": self.stub.port,
-            "ttsBackend": "common-tts",
-            "commonTtsManifest": self.common_tts_manifest(),
-            "commonTtsBaseUrl": f"{self.stub.base_url}/tts",
-            "commonTtsApiKey": "cleanroom-tts-key",
-            "commonTtsParameters": {},
+            "llm_provider": "openai",
+            "llm_base_url": f"{self.stub.base_url}/v1",
+            "llm_api_key": "cleanroom-llm-key",
+            "llm_model": "gpt-4o-mini",
+            "asr_engine": "common-asr",
+            "asr_base_url": f"{self.stub.base_url}/asr",
+            "asr_port": self.stub.port,
+            "tts_backend": "common-tts",
+            "common_tts_manifest": self.common_tts_manifest(),
+            "common_tts_base_url": f"{self.stub.base_url}/tts",
+            "common_tts_api_key": "cleanroom-tts-key",
+            "common_tts_parameters": {},
         }
         for service in ("llm", "asr", "tts"):
             res = self.run_sidecar(
