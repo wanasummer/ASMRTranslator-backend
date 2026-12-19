@@ -6,8 +6,8 @@ from .storage import address, contains, delete_document, encode_json, StorageErr
 
 
 def clean_previous_run(output_dir: str) -> int:
-    """Invalidate published documents and audio, preserving content-addressed caches."""
-    for name in ("debug/_parsed_vtt.json", "llm_subtitles/final.vtt", "debug/high_quality_export.json"):
+    """Invalidate published documents and temporary audio, preserving content-addressed caches."""
+    for name in ("debug/_parsed_vtt.json", "llm_subtitles/final.vtt"):
         delete_document(Path(output_dir) / name)
     tts_dir = Path(output_dir) / "chunk_0/02_tts"
     target = address(tts_dir / "tts_tempo_")
@@ -23,8 +23,8 @@ def clean_previous_run(output_dir: str) -> int:
 
 
 def record_run(output_dir: str, status: str, audio_path: str = '', asset_id: str = '', *,
-               output_mode: str = 'audio') -> str:
-    if output_mode not in {'audio', 'subtitles-only'}:
+               output_mode: str = 'tts-segments') -> str:
+    if output_mode not in {'subtitles-only', 'tts-segments'}:
         raise ValueError('未知产物模式')
     work = Path(output_dir).resolve()
     target = address(work / 'run')
@@ -32,18 +32,16 @@ def record_run(output_dir: str, status: str, audio_path: str = '', asset_id: str
     if status == 'succeeded':
         source = Path(audio_path).resolve()
         stat = source.stat()
-        if (not contains(work / 'llm_subtitles/final.vtt') or
-            (output_mode == 'audio' and (not (work / 'output.mp3').is_file()
-                                        or not (work / 'output.mp3').stat().st_size
-                                        or not contains(work / 'debug/_parsed_vtt.json')))):
-            raise StorageError('成功运行缺少音频或字幕记录')
-        files = {'finalVtt': 'llm_subtitles/final.vtt'}
-        if output_mode == 'audio':
-            files.update({'mp3': 'output.mp3', 'blocks': 'debug/_parsed_vtt.json'})
-            if contains(work / 'debug/high_quality_export.json'):
-                files['highQualityRecipe'] = 'debug/high_quality_export.json'
+        if output_mode == 'subtitles-only':
+            if not contains(work / 'llm_subtitles/final.vtt'):
+                raise StorageError('成功运行缺少字幕记录')
+            files = {'finalVtt': 'llm_subtitles/final.vtt'}
+        else:
+            if not contains(work / 'debug/_parsed_vtt.json'):
+                raise StorageError('成功运行缺少字幕块记录')
+            files = {'blocks': 'debug/_parsed_vtt.json'}
         record.update({
-            'contractVersion': 1,
+            'contractVersion': 2,
             'assetId': asset_id or target.scope or work.name,
             'source': {'audioPath': str(source), 'size': stat.st_size,
                        'modifiedAt': stat.st_mtime_ns // 1_000_000},

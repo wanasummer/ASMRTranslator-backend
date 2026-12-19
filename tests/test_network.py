@@ -219,7 +219,7 @@ class AsyncRoutingTests(unittest.IsolatedAsyncioTestCase):
             return httpx.MockTransport(handle)
         with patch.object(network, "discover_proxies", return_value={"https": PROXY}), \
                 patch.object(network, "AutoAsyncTransport", side_effect=lambda _policy: real_transport(network.NetworkPolicy(proxy_provider=lambda: {"https": PROXY}), factory)):
-            result = await run_preflight_check("llm", {"llmProvider": "openai", "llmBaseUrl": "https://service.test", "llmModel": "test", "llmApiKey": "secret"})
+            result = await run_preflight_check("llm", {"llm_provider": "openai", "llm_base_url": "https://service.test", "llm_model": "test", "llm_api_key": "secret"})
             self.assertTrue(result.success)
             client = LLMRuntime(LLMConfig(provider="openai", base_url="https://service.test", model="test", api_key="secret"))
             self.assertEqual(await client.complete("system", "input"), "ok")

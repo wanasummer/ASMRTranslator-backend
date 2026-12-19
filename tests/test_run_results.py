@@ -37,11 +37,13 @@ class RunResultAssetIdentityTest(unittest.TestCase):
             work = Path(directory) / 'generated/assets/stable'
             work.mkdir(parents=True)
             initialize_project(work)
-            (work / 'output.mp3').write_bytes(b'mp3')
             save_json(work / 'debug/_parsed_vtt.json', [])
-            save_text(work / 'llm_subtitles/final.vtt', 'WEBVTT\n')
             record_run(str(work), 'running', str(source), asset_id='asset-stable-1')
             record_run(str(work), 'succeeded', str(source), asset_id='asset-stable-1')
-            self.assertEqual(latest(work)['assetId'], 'asset-stable-1')
+            record = latest(work)
+            self.assertEqual(record['contractVersion'], 2)
+            self.assertEqual(record['outputMode'], 'tts-segments')
+            self.assertEqual(record['files'], {'blocks': 'debug/_parsed_vtt.json'})
+            self.assertEqual(record['assetId'], 'asset-stable-1')
             with address(work / 'run').store.connect() as connection:
                 self.assertEqual(connection.execute('SELECT count(*) FROM runs').fetchone()[0], 2)

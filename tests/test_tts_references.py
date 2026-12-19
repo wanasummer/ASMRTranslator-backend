@@ -7,9 +7,13 @@ import unittest
 from unittest.mock import patch
 import wave
 
-from modules.audio.splitter import split_audio
 from modules.tts.plugin_contract import TTSSynthesisRequest
-from modules.tts.references import arrangement_segment, write_reference_profile
+from modules.tts.references import arrangement_segment, extract_tts_references, write_reference_profile
+
+
+def _fake_ffmpeg(cmd, **kwargs):
+    shutil.copyfile(cmd[cmd.index("-i") + 1], cmd[-1])
+    return SimpleNamespace(returncode=0, stderr=b"")
 
 
 class ParentReferenceTests(unittest.TestCase):
@@ -26,12 +30,12 @@ class ParentReferenceTests(unittest.TestCase):
                 text="中文", source_text="日本語", skip_tts=False,
                 aligned_sentence=SimpleNamespace(source_block_id="parent", source_start_ms=100, source_end_ms=1900))
             folder = work / "chunk_0/01_segments"
-            with patch("modules.audio.splitter.get_audio_duration", return_value=2), \
-                 patch("modules.audio.splitter._normalize_audio", side_effect=shutil.copyfile):
-                segment = split_audio(str(source), [block], str(folder), include_asr_blocks=True,
-                                      reference_audio_path=str(processed))[0]
-                for field, sample in (("segment_file", b"\x01\x00"), ("speech_file", b"\x02\x00"),
-                                      ("asr_block_file", b"\x02\x00")):
+            with patch("modules.ffmpeg.get_audio_duration", return_value=2), \
+                 patch("modules.ffmpeg.get_ffmpeg_path", return_value="ffmpeg"), \
+                 patch("subprocess.run", side_effect=_fake_ffmpeg):
+                segment = extract_tts_references(str(source), [block], str(folder), include_asr_blocks=True,
+                                                 reference_audio_path=str(processed))[0]
+                for field, sample in (("speech_file", b"\x02\x00"), ("asr_block_file", b"\x02\x00")):
                     with wave.open(segment[field]) as audio:
                         self.assertEqual(audio.readframes(1), sample * 2)
                 cleaned = TTSSynthesisRequest.from_segment(segment)
@@ -40,7 +44,7 @@ class ParentReferenceTests(unittest.TestCase):
                 rebound = arrangement_segment(work, {"index": 0, "text": "编辑", **segment["tts_context"]})
                 self.assertEqual(rebound["asr_block_file"], segment["asr_block_file"])
                 self.assertEqual(rebound["tts_context"]["reference_audio_processing"], "processed")
-                original = TTSSynthesisRequest.from_segment(split_audio(str(source), [block], str(folder),
+                original = TTSSynthesisRequest.from_segment(extract_tts_references(str(source), [block], str(folder),
                     include_asr_blocks=True)[0])
                 self.assertNotEqual([a.sha256 for a in cleaned.assets if a.role == "source_asr_block"],
                                     [a.sha256 for a in original.assets if a.role == "source_asr_block"])
@@ -53,11 +57,12 @@ class ParentReferenceTests(unittest.TestCase):
                 with wave.open(str(root / name), "wb") as audio:
                     audio.setparams((2, 2, 24000, 0, "NONE", "not compressed"))
                     audio.writeframes(b"\0" * frames * 4)
-            with patch("modules.audio.splitter.get_audio_duration", return_value=2), \
-                 patch("modules.audio.splitter._normalize_audio", side_effect=shutil.copyfile):
+            with patch("modules.ffmpeg.get_audio_duration", return_value=2), \
+                 patch("modules.ffmpeg.get_ffmpeg_path", return_value="ffmpeg"), \
+                 patch("subprocess.run", side_effect=_fake_ffmpeg):
                 with self.assertRaisesRegex(ValueError, "timeline"):
-                    split_audio(str(root / "original.wav"), [], str(root / "slices"),
-                                reference_audio_path=str(root / "processed.wav"))
+                    extract_tts_references(str(root / "original.wav"), [], str(root / "slices"),
+                                           reference_audio_path=str(root / "processed.wav"))
             self.assertFalse((root / "slices/_source_24k_stereo.wav").exists())
             self.assertFalse((root / "slices/_reference_24k_stereo.wav").exists())
 
@@ -74,9 +79,10 @@ class ParentReferenceTests(unittest.TestCase):
                 source_text="日本語", skip_tts=False, aligned_sentence=aligned)
                 for i, start, end in [(0, 200, 500), (1, 1000, 1200)]]
             folder = work / "chunk_0/01_segments"
-            with patch("modules.audio.splitter.get_audio_duration", return_value=2), \
-                 patch("modules.audio.splitter._normalize_audio", side_effect=shutil.copyfile):
-                rows = split_audio(str(source), blocks, str(folder), include_asr_blocks=True)
+            with patch("modules.ffmpeg.get_audio_duration", return_value=2), \
+                 patch("modules.ffmpeg.get_ffmpeg_path", return_value="ffmpeg"), \
+                 patch("subprocess.run", side_effect=_fake_ffmpeg):
+                rows = extract_tts_references(str(source), blocks, str(folder), include_asr_blocks=True)
             self.assertEqual(rows[0]["asr_block_file"], rows[1]["asr_block_file"])
             request = TTSSynthesisRequest.from_segment(rows[0])
             assets = {asset.role: asset for asset in request.assets}

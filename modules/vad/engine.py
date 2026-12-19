@@ -27,7 +27,7 @@ from .models import SpeechRegion
 def _load_native_vad():
     """Build the ctypes native backend when the DLL + GGUF are present.
 
-    Isolated so tests can patch it (and so the heavy pydub/ctypes import is
+    Isolated so tests can patch it (and so the heavy numpy/ctypes import is
     lazy). Returns ``None`` when the native component is not built yet.
     """
     from .native import NativeVAD, native_available

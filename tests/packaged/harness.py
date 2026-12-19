@@ -28,8 +28,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 
-from mutagen import id3
-
 MODELS_ROOT = Path(__file__).resolve().parent.parent.parent
 REPO_ROOT = MODELS_ROOT.parent
 
@@ -557,26 +555,18 @@ class PackagedSidecarTestCase(unittest.TestCase):
                 "44100",
                 "-b:a",
                 "192k",
+                "-metadata",
+                "title=01導入",
+                "-metadata",
+                "artist=テスト声優一/テスト声優二",
+                "-metadata",
+                "album=RJ01689510",
                 str(source_mp3),
             ],
             check=True,
             capture_output=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        tags = id3.ID3()
-        tags.add(id3.TIT2(encoding=3, text=["01導入"]))
-        tags.add(id3.TPE1(encoding=3, text=["テスト声優一", "テスト声優二"]))
-        tags.add(id3.TALB(encoding=3, text=["RJ01689510"]))
-        tags.add(
-            id3.APIC(
-                encoding=3,
-                mime="image/png",
-                type=3,
-                desc="Cover",
-                data=b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR",
-            )
-        )
-        tags.save(source_mp3)
 
         source_lrc = project_dir / f"{track_stem}.lrc"
         lrc_text = (

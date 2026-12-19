@@ -66,13 +66,6 @@ class MainCliTests(unittest.TestCase):
                 args = parser.parse_args(["audio.wav", "--tts-backend", backend])
                 self.assertEqual(args.tts_backend, backend)
 
-        sync_modes = _parse_ts_union(ts_text, "SyncMode")
-        self.assertTrue(sync_modes)
-        for mode in sync_modes:
-            with self.subTest(sync_mode=mode):
-                args = parser.parse_args(["audio.wav", "--sync-mode", mode])
-                self.assertEqual(args.sync_mode, mode)
-
 
 if __name__ == "__main__":
     unittest.main()

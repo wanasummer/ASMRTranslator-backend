@@ -64,15 +64,19 @@ def _emit_error(error: PipelineError) -> None:
 
 
 def _emit_result(result: dict) -> None:
+    output_mode = result.get("output_mode", "tts-segments")
     files = {
-        "mp3": result.get("output_mp3", ""),
-        "wav": result.get("output_wav", ""),
         "finalVtt": result.get("final_vtt", ""),
+        "blocks": result.get("blocks_path", ""),
         "log": result.get("log_path", ""),
     }
     files = {key: value for key, value in files.items() if value}
     payload = {
-        "contractVersion": 1, "success": True, "files": files,
+        "contractVersion": 2,
+        "success": True,
+        "outputMode": output_mode,
+        "files": files,
+        "segments": result.get("segments", []),
         "runResult": result.get("run_result", ""),
         "vadRealignmentSummary": result.get("vad_realignment_summary"),
     }
@@ -106,20 +110,8 @@ Examples:
                         help="Output directory (default: ./output/<filename>)")
     parser.add_argument("--rate", default="+0%",
                         help="TTS speed adjustment: '+10%%' faster, '-10%%' slower (default: +0%%)")
-    parser.add_argument("--crossfade", type=int, default=10,
-                        help="Crossfade between segments in ms (default: 10, 0=off)")
     parser.add_argument("--speaker-rate", type=str, default=None,
                         help="Per-speaker rate, format: '遥:+5%%,瑠衣:-3%%'")
-    parser.add_argument("--retain-original", action="store_true",
-                        help="Retain original Japanese audio, append Chinese TTS after each segment")
-    parser.add_argument("--tts-volume", type=float, default=1.0,
-                        help="TTS loudness relative to the matched original segment: "
-                             "1.0=match original loudness, 0.5=half, 0=silence (default: 1.0)")
-    parser.add_argument("--sync-mode", type=str, default="none",
-                        choices=["none", "follow_original", "follow_translation"],
-                        help="Audio sync mode (requires --retain-original): "
-                             "'follow_original' = TTS sped up to fit orig duration, "
-                             "'follow_translation' = orig padded to fit TTS (default: none)")
     parser.add_argument("--tts-backend", type=str, default="edge-tts",
                         choices=get_tts_cli_choices(),
                         help="TTS backend to use (default: edge-tts)")
@@ -137,43 +129,13 @@ Examples:
                         help=argparse.SUPPRESS)
     parser.add_argument("--check-japanese-runtime", action="store_true",
                         help=argparse.SUPPRESS)
-    parser.add_argument("--export-high-quality", metavar="RECIPE", help=argparse.SUPPRESS)
     parser.add_argument("--preflight", action="store_true",
                         help=argparse.SUPPRESS)
     parser.add_argument("--tts-max-concurrent", type=int, default=0,
                         help="Max global concurrent TTS requests (0 = auto)")
-    parser.add_argument("--split-workers", type=int, default=0,
-                        help="Reserved compatibility option (0 = single-pass auto)")
-    parser.add_argument("--build-workers", type=int, default=0,
-                        help="Global audio post-processing workers (0 = auto)")
-    parser.add_argument("--num-workers", type=int, default=0,
-                        help="Legacy compatibility option; pipeline stages are global")
-    parser.add_argument("--phantom-mode", action="store_true",
-                        help="Phantom Whisper mode: quiet, delayed, reverb-washed Chinese "
-                             "overlaid on the untouched stereo original (implies --retain-original)")
-    parser.add_argument("--phantom-delay", type=int, default=400,
-                        help="Delay in ms before the phantom voice surfaces (default: 400)")
-    parser.add_argument("--phantom-reverb", type=float, default=0.4,
-                        help="Reverb wet intensity relative to dry (0-1, default: 0.4)")
-    parser.add_argument("--phantom-lowpass", type=int, default=3800,
-                        help="Lowpass cutoff in Hz for sibilance softening (default: 3800)")
-    parser.add_argument("--phantom-orig-fade", type=int, default=0,
-                        help="跟随翻译：原声淡化时长 ms，原声播完前慢慢变弱（0=关，0-3000）")
-    parser.add_argument("--phantom-tts-fade", type=int, default=0,
-                        help="跟随翻译：尾声淡化时长 ms，中文播完后慢慢变弱（0=关，0-3000）")
-    parser.add_argument("--phantom-virtual-fade", action="store_true",
-                        help="跟随翻译：虚拟淡化——尾声淡化不计入空白音频，"
-                             "淡化期间直接开始播放下一段（需 --phantom-tts-fade > 0）")
-    parser.add_argument("--follow-translation-overhang", type=int, default=3000,
-                        help="跟随翻译：允许翻译超出原声窗口的保底空白时长 ms（0-3000，"
-                             "默认 3000；超出将截断）")
     parser.add_argument("--no-tts-check", action="store_true",
                         help="Disable the post-TTS artifact check (male-voice/"
                              "mechanical detection + regenerate-once)")
-    parser.add_argument("--follow-original-rate", type=float, default=1.15,
-                        help="Max speed-up applied to fit TTS into the original in "
-                             "'follow_original' mode (1.0-1.25, default: 1.15). When the "
-                             "TTS needs more than this it is truncated to the original.")
     parser.add_argument("--llm-kwargs", type=str, default=None,
                         help='LLM subtitle-enhancement settings as JSON, e.g. '
                              '{"provider":"openai","base_url":"https://api.openai.com/v1",'
@@ -275,17 +237,6 @@ def main():
             print(json.dumps({"success": False, "message": str(error),
                               "error": unexpected_error(error).to_payload()},
                              ensure_ascii=False, separators=(",", ":")), flush=True)
-        return
-
-    if args.export_high_quality:
-        from modules.audio.high_quality_export import render_high_quality, HighQualityExportError
-        if not args.output:
-            parser.error("高音质导出需要指定 --output 文件路径")
-        try:
-            render_high_quality(args.export_high_quality, args.output)
-        except (HighQualityExportError, OSError, ValueError, KeyError) as error:
-            print(f"EXPORT_HIGH_QUALITY_FAILED: {error}", file=sys.stderr, flush=True)
-            raise SystemExit(1) from error
         return
 
     if args.asr_references == "-":
@@ -466,26 +417,10 @@ def main():
         output_dir=args.output,
         tts_rate=tts_rate,
         tts_pitch=args.tts_pitch,
-        crossfade_ms=args.crossfade,
-        retain_original=args.retain_original or args.phantom_mode,
-        sync_mode=args.sync_mode,
-        tts_volume=args.tts_volume,
         tts_backend=args.tts_backend,
         tts_backend_kwargs=tts_backend_kwargs,
         tts_max_concurrent=args.tts_max_concurrent,
-        num_workers=args.num_workers,
-        split_workers=args.split_workers,
-        build_workers=args.build_workers,
-        phantom_mode=args.phantom_mode,
-        phantom_delay_ms=args.phantom_delay,
-        phantom_reverb_mix=args.phantom_reverb,
-        phantom_lowpass_hz=args.phantom_lowpass,
-        phantom_orig_fade_ms=max(0, min(3000, args.phantom_orig_fade)),
-        phantom_tts_fade_ms=max(0, min(3000, args.phantom_tts_fade)),
-        phantom_virtual_fade=args.phantom_virtual_fade,
-        follow_translation_overhang_ms=max(0, min(3000, args.follow_translation_overhang)),
         tts_check_artifact=not args.no_tts_check,
-        follow_original_rate=max(1.0, min(1.25, args.follow_original_rate)),
         llm_kwargs=llm_kwargs,
         asr_kwargs=asr_kwargs,
         asr_backend=args.asr_backend,
@@ -516,7 +451,8 @@ def main():
         vad_split_overlap_sec=args.vad_split_overlap_sec,
     )
 
-    print(f"\nDone! Output saved to: {result.get('output_mp3') or result['final_vtt']}")
+    print(f"\nDone! Mode={result.get('output_mode', 'tts-segments')} "
+          f"Output={result.get('final_vtt') or result.get('blocks_path', '')}")
     _emit_result(result)
 
 

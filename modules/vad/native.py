@@ -120,15 +120,22 @@ class NativeVAD:
 
 
 def load_wav_16k_mono(audio_path: str) -> list[float]:
-    """Decode any audio file to 16 kHz mono float samples.
-
-    Uses the pipeline's bundled ffmpeg (via pydub) so no extra audio library
-    is required; mp3/wav/m4a etc. all work.
-    """
-    from pydub import AudioSegment
+    """Decode any audio file to 16 kHz mono float samples via bundled ffmpeg."""
+    import subprocess
+    import numpy as np
     from ..ffmpeg import get_ffmpeg_path
 
-    AudioSegment.converter = get_ffmpeg_path()
-    seg = AudioSegment.from_file(audio_path)
-    seg = seg.set_frame_rate(16000).set_channels(1)
-    return [s / 32768.0 for s in seg.get_array_of_samples()]
+    cmd = [
+        get_ffmpeg_path(), "-v", "error", "-i", str(audio_path),
+        "-vn", "-ac", "1", "-ar", "16000",
+        "-f", "s16le", "-acodec", "pcm_s16le", "pipe:1",
+    ]
+    result = subprocess.run(
+        cmd,
+        capture_output=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or b"").decode("utf-8", errors="replace").strip()[:300]
+        raise RuntimeError(f"ffmpeg 16kHz decode failed: {detail}")
+    return (np.frombuffer(result.stdout, dtype=np.int16).astype(np.float64) / 32768.0).tolist()

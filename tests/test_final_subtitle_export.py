@@ -5,7 +5,8 @@ from contextlib import ExitStack, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
-from unittest.mock import Mock, patch
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import os
 import tempfile
@@ -60,12 +61,13 @@ class FinalSubtitleExportTest(unittest.TestCase):
 
 class AlignedSubtitleTest(unittest.TestCase):
     def test_actual_overlaps_stable_ids_and_omissions_are_preserved(self):
-        from modules.audio.joiner import SegmentPlacement
         blocks = [VTTBlock(10, 5000, 6000, "第一句", speaker="角色"),
                   VTTBlock(20, 6000, 7000, "丢弃"),
                   VTTBlock(30, 7000, 8000, "第三句")]
-        placements = (SegmentPlacement("10", 0, 1000, 0, 1000),
-                      SegmentPlacement("30", 900, 1900, 900, 1900))
+        placements = (
+            SimpleNamespace(block_id="10", subtitle_start_ms=0, subtitle_end_ms=1000),
+            SimpleNamespace(block_id="30", subtitle_start_ms=900, subtitle_end_ms=1900),
+        )
         cues = build_aligned_subtitles(blocks, placements)
         self.assertEqual([(c.index, c.start_ms, c.end_ms) for c in cues],
                          [(1, 0, 1000), (2, 900, 1900)])
@@ -86,9 +88,8 @@ class AlignedSubtitleTest(unittest.TestCase):
             self.assertEqual(read_text(reference), original)
             self.assertFalse((Path(directory) / "llm_subtitles/final.vtt").exists())
 
-    def test_pipeline_exports_returned_timeline_through_existing_final_vtt_contract(self):
+    def test_pipeline_emits_v2_tts_segments_contract_and_parsed_blocks(self):
         from modules.pipeline import run_pipeline
-        from modules.audio.joiner import JoinedAudio, SegmentPlacement
         # CLI import loads the user dotenv; keep it out of other tests.
         with patch.dict(os.environ):
             import main
@@ -99,53 +100,53 @@ class AlignedSubtitleTest(unittest.TestCase):
             output = root / "work"
             blocks = [VTTBlock(10, 5000, 6000, "这是第一条测试字幕"),
                       VTTBlock(20, 7000, 8000, "这是第二条测试字幕")]
-            segments = [{"index": i, "tts_file": "tts.wav"} for i in range(2)]
-            chain = Mock()
-            chain.run.return_value = segments
-            builder = Mock(subdir="built")
-            builder.build.return_value = segments
-            def join(items, path, **kwargs):
-                self.assertTrue(kwargs["return_timeline"])
-                Path(path).write_bytes(b"wav")
-                Path(path).with_suffix(".mp3").write_bytes(b"mp3")
-                return JoinedAudio(path, (SegmentPlacement("10", 0, 800, 0, 800),))
+            segments = [
+                {
+                    "index": i,
+                    "segment_id": str(block.index),
+                    "start_ms": block.start_ms,
+                    "end_ms": block.end_ms,
+                    "text": block.text,
+                    "source_text": "",
+                    "speaker": None,
+                    "skip_tts": False,
+                    "tts_file": f"tts_{i:04d}.wav",
+                    "speech_file": f"speech_{i:04d}.wav",
+                }
+                for i, block in enumerate(blocks)
+            ]
             for target, value in {
                 "modules.pipeline.parse_vtt": blocks,
-                "modules.audio.stage.get_audio_duration": 10,
-                "modules.audio.stage.split_audio": segments,
-                "modules.audio.stage.generate_tts": segments,
-                "modules.audio.stage.build_tts_handler_chain": chain,
-                "modules.audio.stage.align_tts_to_original": segments,
-                "modules.audio.stage.enforce_tts_budget": segments,
-                "modules.audio.stage.create_segment_builder": builder,
-                "modules.audio.metadata.create_metadata_reader": Mock(),
-                "modules.audio.metadata.write_audio_metadata": "metadata.json",
-                "modules.audio.high_quality_export.write_export_recipe": "recipe.json",
+                "modules.pipeline.extract_tts_references": segments,
+                "modules.pipeline.generate_tts": segments,
+                "modules.pipeline.run_tts_artifact_check": segments,
             }.items():
                 stack.enter_context(patch(target, return_value=value))
-            stack.enter_context(patch("modules.audio.stage.join_audio", side_effect=join))
             with redirect_stdout(StringIO()):
                 result = run_pipeline(str(source), "source.vtt", str(output))
-            aligned = Path(result["final_vtt"])
-            self.assertIn("00:00:00.000 --> 00:00:00.800", read_text(result["final_vtt"]))
-            self.assertNotIn(blocks[1].text, read_text(result["final_vtt"]))
-            self.assertEqual(blocks[0].start_ms, 5000)
+            self.assertEqual(result["output_mode"], "tts-segments")
+            self.assertEqual(len(result["segments"]), 2)
+            self.assertEqual(result["segments"][0]["segmentId"], "10")
+            self.assertEqual(result["segments"][0]["ttsFile"], "tts_0000.wav")
+            self.assertTrue(contains(output / "debug/_parsed_vtt.json"))
             self.assertFalse((output / "llm_subtitles/final.vtt").exists())
-            from test_run_results import latest
-            history = {"runs":{"work":latest(output)}}
-            self.assertEqual(history["runs"]["work"]["files"]["finalVtt"],
-                             "llm_subtitles/final.vtt")
+            target = address(output / "run")
+            with target.store.connect() as connection:
+                run_row = json.loads(connection.execute(
+                    "SELECT payload FROM runs WHERE scope=? ORDER BY updated_at DESC,rowid DESC LIMIT 1",
+                    (target.scope,),
+                ).fetchone()[0])
+            self.assertEqual(run_row["contractVersion"], 2)
+            self.assertEqual(run_row["outputMode"], "tts-segments")
+            self.assertEqual(run_row["files"]["blocks"], "debug/_parsed_vtt.json")
             frame = StringIO()
             with redirect_stdout(frame):
                 main._emit_result(result)
-            self.assertEqual(json.loads(frame.getvalue().removeprefix("[PIPELINE_RESULT]"))
-                             ["files"]["finalVtt"], result["final_vtt"])
-            from modules.error import PipelineError
-            with patch("modules.subtitles.final_export.build_aligned_subtitles",
-                       side_effect=FinalSubtitleError("no cues")), redirect_stdout(StringIO()):
-                with self.assertRaises(PipelineError):
-                    run_pipeline(str(source), "source.vtt", str(output))
-            self.assertFalse(aligned.exists())
+            payload = json.loads(frame.getvalue().removeprefix("[PIPELINE_RESULT]"))
+            self.assertEqual(payload["contractVersion"], 2)
+            self.assertEqual(payload["outputMode"], "tts-segments")
+            self.assertEqual(payload["files"]["blocks"], "debug/_parsed_vtt.json")
+            self.assertEqual(len(payload["segments"]), 2)
 
 
 

@@ -2,7 +2,7 @@
 
 Run from the project root:  python -m unittest tests.test_tts_artifact
 Offline — synthetic WAVs are written with the stdlib `wave` module and decoded
-through pydub (same as the pipeline), so ffmpeg must be reachable (the bundled
+through ffmpeg (same as the pipeline), so ffmpeg must be reachable (the bundled
 ffmpeg_bin is used by the other pipeline tests too).
 """
 

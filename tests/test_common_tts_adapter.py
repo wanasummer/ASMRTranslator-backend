@@ -195,7 +195,7 @@ class AdapterTests(unittest.TestCase):
                 read_runtime_configuration(io.BytesIO(raw))
 
     def test_artifact_regeneration_keeps_the_same_upstream_segment_input(self):
-        from modules.audio.handlers import TTSArtifactHandler
+        from modules.tts.artifact_check import run_tts_artifact_check
         calls = []
         def handle(request):
             calls.append(request.read())
@@ -206,8 +206,8 @@ class AdapterTests(unittest.TestCase):
             output = Path(folder) / "tts_0003.wav"; output.write_bytes(wav_bytes())
             segment = {"index": 3, "segment_id": "stable-42", "text": "中文", "speech_file": str(source), "tts_file": str(output)}
             kwargs = dict(manifest=descriptor(), base_url="http://test", transport=httpx.MockTransport(handle))
-            with patch("modules.audio.handlers.detect_tts_artifact", side_effect=[{"flagged": True}, {"flagged": False}]):
-                result = TTSArtifactHandler(backend="common-tts", backend_kwargs=kwargs).process([segment], folder, max_workers=1)
+            with patch("modules.tts.artifact_check.detect_tts_artifact", side_effect=[{"flagged": True}, {"flagged": False}]):
+                result = run_tts_artifact_check([segment], folder, backend="common-tts", backend_kwargs=kwargs, max_workers=1)
             self.assertIn(b'"id": "stable-42"', calls[0])
             self.assertIn(b'source_speech.wav', calls[0])
             self.assertTrue(Path(result[0]["tts_file"]).is_file())

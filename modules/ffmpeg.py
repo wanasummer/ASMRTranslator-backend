@@ -43,7 +43,7 @@ def _candidate_ffmpeg_dirs(module_file: str | Path = __file__) -> list[Path]:
 
 
 def _prepend_path_dir(directory: Path) -> None:
-    """Ensure `directory` is at the front of PATH for pydub and subprocess lookups."""
+    """Ensure `directory` is at the front of PATH for subprocess lookups."""
     dir_str = str(directory)
     current = [entry for entry in os.environ.get("PATH", "").split(os.pathsep) if entry]
     norm_dir = os.path.normcase(os.path.normpath(dir_str))

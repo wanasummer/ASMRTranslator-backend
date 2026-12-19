@@ -10,9 +10,7 @@ from typing import Any, Optional
 
 from .asr import artifacts as asr_artifacts
 from .asr.stage import AsrStage, AsrStageInput, resolve_post_detect_references
-from .audio.contracts import AudioRenderConfig, AudioStageInput
 from .audio.preprocessing import create_audio_preprocessor
-from .audio.stage import AudioDubbingStage
 from . import detect as detect_mod
 from .detect import (
     DetectConfig,
@@ -22,8 +20,9 @@ from .detect import (
 )
 from .detect.atom_detectors import atom_detector_for_backend
 from .detect.contracts import DetectStageInput
-from .error import ExportError, PipelineError, descriptor, run_required_stage as _required_stage, unexpected_error
+from .error import ExportError, PipelineError, TtsError, descriptor, run_required_stage as _required_stage, unexpected_error
 from .ffmpeg import get_audio_duration
+from .io import intermediate_dir
 from .llm.contracts import ReferenceSpan
 from .pipeline_logger import capture_pipeline_stdout, print_progress
 from .pool_manager import PoolConfig
@@ -41,19 +40,34 @@ from .subtitles.artifacts import (
 from .subtitles import final_export
 from .subtitles.final_export import FinalSubtitleError
 from .task_cache import cache_key, file_digest, public_settings
+from .tts.artifact_check import run_tts_artifact_check
+from .tts.batch_engine import generate_tts
+from .tts.references import extract_tts_references, supports_parent_reference, write_reference_profile
 from .vad.factory import resolve_vad_config
 from .vad.models import SpeechRegion
 from .vtt_parser import VTTBlock, parse_vtt
 
 
 @dataclass(frozen=True)
+class TtsStageConfig:
+    """Configuration for standalone per-segment TTS synthesis (no audio mixdown)."""
+
+    tts_backend: str = "edge-tts"
+    tts_backend_kwargs: dict[str, Any] | None = None
+    tts_rate: str = "+0%"
+    tts_pitch: str = "+0Hz"
+    tts_max_concurrent: int = 0
+    tts_check_artifact: bool = True
+
+
+@dataclass(frozen=True)
 class PipelineConfig:
-    """Explicit stage-grouped configuration for a single pipeline execution."""
+    """Explicit stage-grouped configuration for a single AI/NLP/TTS pipeline execution."""
 
     vad_cfg: dict[str, Any]
     detect_config: DetectConfig
     detect_enabled: bool | None
-    audio: AudioRenderConfig
+    tts: TtsStageConfig
     pool: PoolConfig
     asr_backend: str = "fish-asr"
     asr_kwargs: dict[str, Any] | None = None
@@ -104,6 +118,7 @@ def _run_subtitles_only_export(
     print(f"       [subtitle.export] {cue_count} cues → {final_vtt}")
     print(f"  Pipeline complete!\n  Subtitle: {final_vtt}\n  Time: {elapsed:.1f} seconds")
     return {
+        "output_mode": "subtitles-only",
         "final_vtt": final_vtt,
         "run_result": run_result,
         "num_segments": 0,
@@ -164,7 +179,7 @@ def run_pipeline_with_config(
 
     s = 0
     step_times: list[tuple[str, float]] = []
-    total = 1 if config.audio.tts_backend == "subtitles-only" else 3
+    total = 1 if config.tts.tts_backend == "subtitles-only" else 2
 
     def ps(msg: str) -> None:
         nonlocal s
@@ -352,12 +367,12 @@ def run_pipeline_with_config(
                     print(f"       [proofreading-warn] {msg}")
                     proofreading_warnings.append(msg)
                     blocks = [VTTBlock(0, 0, fallback_dur_ms, "", skip_tts=True, source_text="")]
-                elif config.audio.tts_backend == "subtitles-only":
+                elif config.tts.tts_backend == "subtitles-only":
                     raise ExportError(descriptor("SUBTITLE_FINAL_EMPTY"))
                 else:
                     raise ValueError("没有可用于配音的字幕块（字幕为空，或全部片段已按翻译 Prompt 决策删除/未能翻译）。")
 
-            if config.audio.tts_backend == "subtitles-only":
+            if config.tts.tts_backend == "subtitles-only":
                 return _run_subtitles_only_export(
                     blocks=blocks,
                     output_dir=output_dir,
@@ -387,64 +402,107 @@ def run_pipeline_with_config(
                 except Exception as e:
                     print(f"       [warn] 优化字幕导出失败，已跳过: {e}")
 
-            ps(f"Processing {len(blocks)} segments with global pools...")
-            audio_result = AudioDubbingStage().run(
-                AudioStageInput(
-                    audio_path=audio_path,
-                    reference_audio_path=analysis_audio.path,
-                    reference_identity=analysis_audio.identity,
-                    output_dir=output_dir,
-                    blocks=blocks,
-                    config=config.audio,
-                )
+            ps(f"Synthesizing TTS for {len(blocks)} segments...")
+            work_dir = intermediate_dir(output_dir, "chunk_0")
+            os.makedirs(work_dir, exist_ok=True)
+            print_progress("tts", "正在提取参考片段", 0, 1)
+            segments = _required_stage(
+                "AUDIO_SPLIT_FAILED",
+                extract_tts_references,
+                audio_path,
+                blocks,
+                os.path.join(work_dir, "01_segments"),
+                reference_audio_path=analysis_audio.path,
+                include_asr_blocks=supports_parent_reference(config.tts.tts_backend, config.tts.tts_backend_kwargs),
             )
-            step_times[-1] = (step_times[-1][0], time.time() - step_times[-1][1])
-            file_size = os.path.getsize(audio_result.output_mp3) / (1024 * 1024)
-            elapsed = time.time() - start_time
+            if os.path.isfile(analysis_audio.path):
+                _required_stage(
+                    "OUTPUT_WRITE_DENIED",
+                    write_reference_profile,
+                    output_dir,
+                    audio_path,
+                    analysis_audio.path,
+                    analysis_audio.identity,
+                )
 
-            print(f"\n{'=' * 60}\n  Pipeline complete!\n  Output: {audio_result.output_mp3}")
-            print(f"  WAV:    {audio_result.output_wav}\n  Size:   {file_size:.1f} MB")
-            print(f"  Time:   {elapsed:.1f} seconds\n  Log:    {log_path}\n\n  Per-step timing:")
-            for label, t in step_times:
-                print(f"    {t:6.1f}s  {label}")
-            print(f"    {elapsed:6.1f}s  TOTAL\n{'=' * 60}")
+            def _tts_progress(done: int, total_count: int) -> None:
+                print_progress("tts", "正在生成翻译片段", done, total_count)
+
+            segments = generate_tts(
+                segments,
+                os.path.join(work_dir, "02_tts"),
+                rate=config.tts.tts_rate,
+                pitch=config.tts.tts_pitch,
+                max_concurrent=config.tts.tts_max_concurrent,
+                backend=config.tts.tts_backend,
+                backend_kwargs=config.tts.tts_backend_kwargs,
+                progress_callback=_tts_progress,
+            )
+            missing = [
+                seg["index"] for seg in segments
+                if not seg.get("tts_file") and not seg.get("skip_tts")
+            ]
+            if missing:
+                raise TtsError(descriptor("TTS_OUTPUT_INVALID"), detail=f"missing segments: {missing}")
+
+            if config.tts.tts_check_artifact:
+                segments = _required_stage(
+                    "AUDIO_DSP_FAILED",
+                    run_tts_artifact_check,
+                    segments,
+                    os.path.join(work_dir, "02_tts"),
+                    backend=config.tts.tts_backend,
+                    backend_kwargs=config.tts.tts_backend_kwargs,
+                    rate=config.tts.tts_rate,
+                    pitch=config.tts.tts_pitch,
+                    max_workers=max(1, config.pool.build_workers or 4),
+                )
+
+            step_times[-1] = (step_times[-1][0], time.time() - step_times[-1][1])
+            elapsed = time.time() - start_time
+            serialized_segments = [
+                {
+                    "index": int(seg["index"]),
+                    "segmentId": str(seg.get("segment_id", seg["index"])),
+                    "startMs": int(seg["start_ms"]),
+                    "endMs": int(seg["end_ms"]),
+                    "speaker": seg.get("speaker"),
+                    "text": str(seg.get("text") or ""),
+                    "sourceText": str(seg.get("source_text") or ""),
+                    "skipTts": bool(seg.get("skip_tts", False)),
+                    "ttsFile": seg.get("tts_file"),
+                    "speechFile": seg.get("speech_file"),
+                }
+                for seg in segments
+            ]
+            print(f"\n{'=' * 60}\n  AI & TTS stage complete!\n  Segments: {len(serialized_segments)}")
+            print(f"  Time:     {elapsed:.1f} seconds\n  Log:      {log_path}\n{'=' * 60}")
             if proofreading_warnings:
                 print(f"       [proofreading-summary] 任务已完成，共记录 {len(proofreading_warnings)} 条降级/告警提示：")
                 for w in proofreading_warnings:
                     print(f"         - {w}")
 
             result: dict[str, Any] = {
-                "output_mp3": audio_result.output_mp3,
-                "output_wav": audio_result.output_wav,
-                "metadata_report": audio_result.metadata_report,
-                "num_segments": len(audio_result.segments),
+                "output_mode": "tts-segments",
+                "blocks_path": "debug/_parsed_vtt.json",
+                "num_segments": len(serialized_segments),
                 "speakers": list(speakers),
                 "elapsed_seconds": elapsed,
                 "log_path": str(log_path),
                 "blocks": blocks,
-                "segments": [seg.to_dict() for seg in audio_result.segments],
+                "segments": serialized_segments,
                 "detect_summary": detect_summary,
                 "vad_realignment_summary": detect_summary,
                 "warnings": list(proofreading_warnings),
-                "high_quality_recipe": audio_result.high_quality_recipe,
             }
-            try:
-                cues = final_export.build_aligned_subtitles(blocks, audio_result.placements)
-                result["final_vtt"] = final_export.write_final_vtt(cues, output_dir)
-                print(f"       [subtitle.export] {len(cues)} cues → {result['final_vtt']}")
-            except FinalSubtitleError:
-                if not proof:
-                    raise ExportError(descriptor("SUBTITLE_FINAL_EMPTY"))
-                initialize_project(output_dir)
-                result["final_vtt"] = save_text(os.path.join(output_dir, "llm_subtitles", "final.vtt"), "WEBVTT\n", encoding="utf-8")
-                msg = "最终音频已保留原声导出，未产出可导出译文字幕"
-                print(f"       [proofreading-warn] {msg}")
-                proofreading_warnings.append(msg)
-                result["warnings"] = list(proofreading_warnings)
-            except Exception as error:
-                raise ExportError(descriptor("SUBTITLE_FINAL_EMPTY"), detail=str(error), cause=error) from error
-
-            result["run_result"] = _required_stage("OUTPUT_WRITE_DENIED", run_results.record_run, output_dir, "succeeded", audio_path)
+            result["run_result"] = _required_stage(
+                "OUTPUT_WRITE_DENIED",
+                run_results.record_run,
+                output_dir,
+                "succeeded",
+                audio_path,
+                output_mode="tts-segments",
+            )
             return result
     except Exception as raw_error:
         import traceback
@@ -461,27 +519,10 @@ def run_pipeline(
     output_dir: str,
     tts_rate: str = "+0%",
     tts_pitch: str = "+0Hz",
-    crossfade_ms: int = 10,
-    retain_original: bool = False,
-    sync_mode: str = "none",
-    tts_volume: float = 1.0,
-    speaker_refs: Optional[dict] = None,
     tts_backend: str = "edge-tts",
     tts_backend_kwargs: Optional[dict] = None,
     tts_max_concurrent: int = 0,
-    num_workers: int = 0,
-    split_workers: int = 0,
-    build_workers: int = 0,
-    phantom_mode: bool = False,
-    phantom_delay_ms: int = 400,
-    phantom_reverb_mix: float = 0.4,
-    phantom_lowpass_hz: int = 3800,
-    phantom_orig_fade_ms: int = 0,
-    phantom_tts_fade_ms: int = 0,
-    phantom_virtual_fade: bool = False,
-    follow_translation_overhang_ms: int = 3000,
     tts_check_artifact: bool = True,
-    follow_original_rate: float = 1.15,
     llm_kwargs: Optional[dict] = None,
     asr_kwargs: Optional[dict] = None,
     asr_backend: str = "fish-asr",
@@ -512,14 +553,10 @@ def run_pipeline(
     asr_references: list[dict] | None = None,
     script_path: str | None = None,
 ) -> dict:
-    """Compatibility wrapper building ``PipelineConfig`` and invoking ``run_pipeline_with_config``."""
-    del speaker_refs
+    """Build ``PipelineConfig`` and invoke ``run_pipeline_with_config``."""
     if not 0 < vad_threshold < 1:
         raise ValueError("VAD threshold must be between 0 and 1")
     pool_cfg = PoolConfig(
-        requested_chunks=num_workers,
-        split_workers=split_workers,
-        build_workers=build_workers,
         tts_concurrency=tts_max_concurrent,
         tts_backend=tts_backend,
     )
@@ -552,28 +589,13 @@ def run_pipeline(
         asr_backend=asr_backend,
         asr_boost_enabled=asr_boost_enabled,
     )
-    audio_cfg = AudioRenderConfig(
-        tts_rate=tts_rate,
-        tts_pitch=tts_pitch,
-        crossfade_ms=crossfade_ms,
-        retain_original=retain_original,
-        sync_mode=sync_mode,
-        tts_volume=tts_volume,
+    tts_cfg = TtsStageConfig(
         tts_backend=tts_backend,
         tts_backend_kwargs=tts_backend_kwargs,
+        tts_rate=tts_rate,
+        tts_pitch=tts_pitch,
         tts_max_concurrent=pool_cfg.tts_concurrency,
-        split_workers=pool_cfg.split_workers,
-        build_workers=pool_cfg.build_workers,
-        phantom_mode=phantom_mode,
-        phantom_delay_ms=phantom_delay_ms,
-        phantom_reverb_mix=phantom_reverb_mix,
-        phantom_lowpass_hz=phantom_lowpass_hz,
-        phantom_orig_fade_ms=phantom_orig_fade_ms,
-        phantom_tts_fade_ms=phantom_tts_fade_ms,
-        phantom_virtual_fade=phantom_virtual_fade,
-        follow_translation_overhang_ms=follow_translation_overhang_ms,
         tts_check_artifact=tts_check_artifact,
-        follow_original_rate=follow_original_rate,
     )
     resolved_detect = vad_sentence_realignment_beta if detect_enabled is None else detect_enabled
     return run_pipeline_with_config(
@@ -584,7 +606,7 @@ def run_pipeline(
             vad_cfg=vad_cfg,
             detect_config=detect_config,
             detect_enabled=resolved_detect,
-            audio=audio_cfg,
+            tts=tts_cfg,
             pool=pool_cfg,
             asr_backend=asr_backend,
             asr_kwargs=asr_kwargs,

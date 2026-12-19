@@ -46,16 +46,13 @@ class SubtitlesOnlyPipelineTest(unittest.TestCase):
             (output / "output.mp3").write_bytes(b"old audio")
             (output / "output.wav").write_bytes(b"old audio")
             forbidden = [
-                "modules.audio.stage.split_audio", "modules.audio.stage.generate_tts",
-                "modules.audio.stage.build_tts_handler_chain", "modules.audio.stage.create_segment_builder",
-                "modules.audio.stage.align_tts_to_original", "modules.audio.stage.join_audio",
-                "modules.audio.stage.get_audio_duration",
-                "modules.audio.metadata.create_metadata_reader", "modules.audio.metadata.write_audio_metadata",
+                "modules.tts.references.extract_tts_references",
+                "modules.tts.batch_engine.generate_tts",
+                "modules.tts.artifact_check.run_tts_artifact_check",
             ]
             mocked = [stack.enter_context(patch(target)) for target in forbidden]
             with redirect_stdout(StringIO()):
-                result = run_pipeline(str(source), str(vtt), str(output), tts_backend="subtitles-only",
-                                      phantom_mode=True, sync_mode="follow_translation")
+                result = run_pipeline(str(source), str(vtt), str(output), tts_backend="subtitles-only")
             for function in mocked:
                 function.assert_not_called()
             self.assertNotIn("output_mp3", result)

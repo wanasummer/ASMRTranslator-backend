@@ -482,8 +482,7 @@ class PipelineHandoffTests(unittest.TestCase):
             stack.enter_context(patch(
                 "modules.detect.create_detect_stage", return_value=fake_stage
             ))
-            stack.enter_context(patch("modules.audio.stage.get_audio_duration", return_value=8))
-            stack.enter_context(patch("modules.audio.stage.split_audio", side_effect=split))
+            stack.enter_context(patch("modules.pipeline.extract_tts_references", side_effect=split))
             from modules.error import PipelineError
             with self.assertRaises(PipelineError):
                 run_pipeline(

@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import json
-import re
-import wave
-from mutagen import id3
+from pathlib import Path
 
-from modules.storage import contains, read_text
+from modules.storage import contains
 from .harness import PackagedSidecarTestCase, RecordedRequest
 
 
@@ -55,11 +53,11 @@ class PackagedWorkflowTests(PackagedSidecarTestCase):
         payload = json.loads(res.stdout.strip())
         self.assertFalse(payload.get("success"))
 
-    def test_subtitle_phantom_stretch_arrangement_and_high_quality_export(self) -> None:
+    def test_subtitle_tts_segments_and_stateless_sidecar_protocols(self) -> None:
         fixture = self.create_user_project()
         out_dir = fixture.project_dir / "generated" / "assets" / "01導入_A"
 
-        # 1. Main pipeline with UTF-16 LRC + Phantom mode + follow_original timeline render
+        # 1. Main pipeline produces v2 tts-segments handoff (audio mixdown/HQ/ID3 live in Rust)
         #    Run with inject_env=False so PATH only has System32 and ASMR_FFMPEG_DIR is unset.
         res = self.run_sidecar(
             [
@@ -67,9 +65,6 @@ class PackagedWorkflowTests(PackagedSidecarTestCase):
                 str(fixture.source_lrc),
                 "--output",
                 str(out_dir),
-                "--phantom-mode",
-                "--sync-mode",
-                "follow_original",
                 "--llm-kwargs",
                 json.dumps(self.llm_kwargs(), ensure_ascii=False),
                 "--tts-backend",
@@ -81,28 +76,21 @@ class PackagedWorkflowTests(PackagedSidecarTestCase):
         )
         result = self.extract_pipeline_result(res.stdout)
         self.assertTrue(result.get("success"))
-        self.assertRegex(res.stdout, r"\[arrangement\] 片段 0:.*语速 (?!1\.00×)\d+\.\d+×")
+        self.assertEqual(result.get("contractVersion"), 2)
+        self.assertEqual(result.get("outputMode"), "tts-segments")
 
-        mp3_path = out_dir / "output.mp3"
-        wav_path = out_dir / "output.wav"
         db_path = fixture.project_dir / "generated" / "project.sqlite3"
-        self.assertTrue(mp3_path.is_file() and mp3_path.stat().st_size > 1000)
-        self.assertTrue(wav_path.is_file() and wav_path.stat().st_size > 1000)
         self.assertTrue(db_path.is_file())
+        self.assertTrue(contains(out_dir / "debug/_parsed_vtt.json"))
+        self.assertFalse((out_dir / "output.mp3").exists())
+        self.assertFalse((out_dir / "output.wav").exists())
 
-        # Deep artifact check: ID3 tags & cover picture preserved on exported MP3
-        exported_tags = id3.ID3(mp3_path)
-        self.assertEqual(exported_tags["TIT2"].text, ["01導入"])
-        self.assertEqual(exported_tags["TPE1"].text, ["テスト声優一", "テスト声優二"])
-        self.assertEqual(len(exported_tags.getall("APIC")), 1)
-
-        # Deep artifact check: WAV preserves source 44.1kHz stereo and SQLite has final.vtt
-        with wave.open(str(wav_path), "rb") as wf:
-            self.assertEqual(wf.getnchannels(), 2)
-            self.assertEqual(wf.getframerate(), 44100)
-            self.assertGreater(wf.getnframes(), 44100)
-        self.assertTrue(contains(out_dir / "llm_subtitles/final.vtt"))
-        self.assertIn("WEBVTT", read_text(out_dir / "llm_subtitles/final.vtt"))
+        segments = result.get("segments") or []
+        self.assertGreater(len(segments), 0)
+        for seg in segments:
+            if not seg.get("skipTts"):
+                tts_file = seg.get("ttsFile")
+                self.assertTrue(tts_file and Path(tts_file).is_file(), f"Missing TTS file: {seg}")
 
         # 2. Stateless Atomic Sidecar Protocols (--synthesize-segment & --subtitle-llm)
         seg_res = self.run_sidecar(
@@ -159,16 +147,7 @@ class PackagedWorkflowTests(PackagedSidecarTestCase):
         self.assertTrue(sum_payload.get("success"), sum_payload)
         self.assertIn("剧情摘要", sum_payload.get("summary", ""))
 
-        # 3. High-Quality Export (--export-high-quality)
-        hq_mp3 = self.temp_root / "hq_export_01導入.mp3"
-        recipe_path = out_dir / "debug" / "high_quality_export.json"
-        self.run_sidecar(
-            ["--export-high-quality", str(recipe_path), "--output", str(hq_mp3)],
-            inject_env=False,
-        )
-        self.assertTrue(hq_mp3.is_file() and hq_mp3.stat().st_size > 1000)
-
-    def test_no_subtitle_native_vad_asr_and_dual_mode(self) -> None:
+    def test_no_subtitle_native_vad_asr_produces_tts_segments(self) -> None:
         fixture = self.create_user_project()
         out_dir = fixture.project_dir / "generated" / "assets" / "01導入_B"
 
@@ -177,9 +156,6 @@ class PackagedWorkflowTests(PackagedSidecarTestCase):
                 str(fixture.source_mp3),
                 "--output",
                 str(out_dir),
-                "--retain-original",
-                "--sync-mode",
-                "none",
                 "--asr-backend",
                 "common-asr",
                 "--asr-kwargs",
@@ -195,8 +171,8 @@ class PackagedWorkflowTests(PackagedSidecarTestCase):
         )
         result = self.extract_pipeline_result(res.stdout)
         self.assertTrue(result.get("success"))
-        self.assertTrue((out_dir / "output.mp3").is_file())
-        self.assertTrue((out_dir / "output.wav").is_file())
+        self.assertEqual(result.get("contractVersion"), 2)
+        self.assertEqual(result.get("outputMode"), "tts-segments")
         self.assertTrue(any(r.path == "/asr/job" for r in self.stub.requests))
 
     def test_cli_help_lists_deepseek_asr_backend(self) -> None:
