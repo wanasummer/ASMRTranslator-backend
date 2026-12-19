@@ -105,6 +105,18 @@ class ReferenceStage(Protocol):
     def run(self, value: ReferenceInput) -> ReferenceStageResult: ...
 
 
+def _format_reference_error(exc: BaseException, timeout_sec: float | None = None) -> str:
+    """Format an exception message so empty-string errors (e.g. TimeoutError) remain diagnostic."""
+    detail = str(exc).strip()
+    if detail:
+        return detail
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        if timeout_sec is not None:
+            return f"请求超时（超过 {timeout_sec:g}s）"
+        return "请求超时（TimeoutError）"
+    return type(exc).__name__
+
+
 def default_reference_concurrency(backend: str, user_max: int) -> int:
     """Return engine-appropriate concurrency without overwhelming rate-limited backends."""
     base = max(1, int(user_max) if user_max else 3)
@@ -547,7 +559,7 @@ class ParallelReferenceStage:
                 if not adapter.is_configured():
                     raise ASRError(f"未配置 {adapter.name} 所需凭据或服务地址")
             except Exception as exc:  # noqa: BLE001
-                msg = f"校对引擎 {engine.backend} 初始化失败，已跳过: {exc}"
+                msg = f"校对引擎 {engine.backend} 初始化失败，已跳过: {_format_reference_error(exc)}"
                 print(f"       [asr-ref-warn] {msg}")
                 issues.append(ReferenceIssue(engine.backend, "engine_init", None, None, None, msg))
                 engine_stats[engine.backend] = {"ok": 0, "failed": len(spans), "cached": 0, "elapsedSeconds": 0.0}
@@ -632,7 +644,7 @@ class ParallelReferenceStage:
                     for span, chunk in zip(missing_clip_spans, extracted):
                         clip_paths[(span.start_ms, span.end_ms)] = chunk.path
                 except Exception as exc:  # noqa: BLE001
-                    msg = f"校对音频切片提取失败: {exc}"
+                    msg = f"校对音频切片提取失败: {_format_reference_error(exc)}"
                     print(f"       [asr-ref-warn] {msg}")
                     issues.append(ReferenceIssue("extract", "audio_extract", None, None, None, msg))
 
@@ -703,7 +715,7 @@ class ParallelReferenceStage:
                     backend, adapter, pending, clip_paths, obs_out, issues_out, stat, local_gpu_lock, advance_progress
                 )
         except Exception as exc:  # noqa: BLE001
-            msg = f"校对引擎 {backend} 执行异常，已跳过剩余切片: {exc}"
+            msg = f"校对引擎 {backend} 执行异常，已跳过剩余切片: {_format_reference_error(exc)}"
             print(f"       [asr-ref-warn] {msg}")
             issues_out.append(ReferenceIssue(backend, "engine_fatal", None, None, None, msg))
             remaining = len(pending) - (stat["ok"] - stat["cached"] + stat["failed"])
@@ -756,7 +768,7 @@ class ParallelReferenceStage:
             advance_progress(len(pending))
             return
         except Exception as exc:  # noqa: BLE001
-            msg = f"校对引擎 {backend} 整段识别失败，已跳过: {exc}"
+            msg = f"校对引擎 {backend} 整段识别失败，已跳过: {_format_reference_error(exc)}"
             print(f"       [asr-ref-warn] {msg}")
             issues_out.append(ReferenceIssue(backend, "document", None, None, None, msg))
             for _, key in pending:
@@ -845,7 +857,7 @@ class ParallelReferenceStage:
 
         for (span, key, _), outcome in zip(valid_items, outcomes):
             if isinstance(outcome, Exception):
-                msg = f"校对引擎 {backend} 切片 {span.id} 失败: {outcome}"
+                msg = f"校对引擎 {backend} 切片 {span.id} 失败: {_format_reference_error(outcome)}"
                 print(f"       [asr-ref-warn] {msg}")
                 issues_out.append(ReferenceIssue(backend, "slice", span.id, span.start_ms, span.end_ms, msg))
                 if isinstance(outcome, PipelineError):
@@ -858,7 +870,7 @@ class ParallelReferenceStage:
                     self.cache.save(key, _cache_payload_from_observations(span_obs))
                     stat["ok"] += 1
                 except Exception as exc:  # noqa: BLE001
-                    msg = f"校对引擎 {backend} 切片 {span.id} 结果无效: {exc}"
+                    msg = f"校对引擎 {backend} 切片 {span.id} 结果无效: {_format_reference_error(exc)}"
                     print(f"       [asr-ref-warn] {msg}")
                     issues_out.append(ReferenceIssue(backend, "slice", span.id, span.start_ms, span.end_ms, msg))
                     stat["failed"] += 1
@@ -907,7 +919,10 @@ class ParallelReferenceStage:
                 self.cache.save(key, {"text": "", "segments": []})
                 stat["ok"] += 1
             except Exception as exc:  # noqa: BLE001
-                msg = f"校对引擎 {backend} 切片 {span.id} ({span.start_ms}-{span.end_ms}ms) 失败: {exc}"
+                msg = (
+                    f"校对引擎 {backend} 切片 {span.id} ({span.start_ms}-{span.end_ms}ms) 失败: "
+                    f"{_format_reference_error(exc, timeout_sec=self.slice_timeout)}"
+                )
                 print(f"       [asr-ref-warn] {msg}")
                 issues_out.append(ReferenceIssue(backend, "slice", span.id, span.start_ms, span.end_ms, msg))
                 if isinstance(exc, PipelineError):
@@ -977,7 +992,7 @@ class ParallelReferenceStage:
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 for span, obs, err in pool.map(_call, spans):
                     if err is not None:
-                        msg = f"校对引擎 {engine.backend} 切片 {span.id} 失败: {err}"
+                        msg = f"校对引擎 {engine.backend} 切片 {span.id} 失败: {_format_reference_error(err)}"
                         print(f"       [asr-ref-warn] {msg}")
                         issues.append(ReferenceIssue(engine.backend, "slice", span.id, span.start_ms, span.end_ms, msg))
                         stat["failed"] += 1

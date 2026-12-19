@@ -454,3 +454,57 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual(out.blocks[0].source_text, "昨日買った本を全部読んだよ")
         self.assertTrue(out.blocks[1].skip_tts)
         self.assertTrue(out.warnings)
+
+    def test_reference_slice_timeout_and_empty_exception_log_reason(self):
+        class _RaisingAdapter(ASRAdapter):
+            def __init__(self, exc_factory):
+                self._exc_factory = exc_factory
+
+            @property
+            def name(self) -> str:
+                return "mimo-asr"
+
+            @property
+            def timeout(self) -> float:
+                return 10.0
+
+            def is_configured(self) -> bool:
+                return True
+
+            async def transcribe(self, audio_path: str, language=None, timestamps=True, client=None) -> ASRResult:
+                raise self._exc_factory()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "audio.wav"
+            _write_wav(source, 2.0)
+            blocks = (VTTBlock(0, 0, 1000, "テスト"),)
+
+            # 1. asyncio.wait_for timeout produces an empty-string TimeoutError
+            slow = _FakeSliceRefAdapter(delay=0.2)
+            stage_timeout = ParallelReferenceStage(
+                (ReferenceEngine("mimo-asr", {}),),
+                SqliteResultCache(tmp, "asr_references"),
+                workers=1,
+                slice_timeout=0.05,
+            )
+            buf_timeout = io.StringIO()
+            with patch("modules.asr.references.create_asr", return_value=slow), \
+                    patch("sys.stdout", buf_timeout):
+                res_timeout = stage_timeout.run(ReferenceInput(str(source), "fish-asr", blocks))
+            self.assertEqual(len(res_timeout.issues), 1)
+            self.assertIn("请求超时（超过 0.05s）", res_timeout.issues[0].error)
+            self.assertIn("请求超时（超过 0.05s）", buf_timeout.getvalue())
+
+            # 2. Message-less transport exception falls back to exception class name
+            stage_empty = ParallelReferenceStage(
+                (ReferenceEngine("deepseek-asr", {}),),
+                SqliteResultCache(tmp, "asr_references"),
+                workers=1,
+            )
+            buf_empty = io.StringIO()
+            with patch("modules.asr.references.create_asr", return_value=_RaisingAdapter(lambda: httpx.ReadTimeout(""))), \
+                    patch("sys.stdout", buf_empty):
+                res_empty = stage_empty.run(ReferenceInput(str(source), "fish-asr", blocks))
+            self.assertEqual(len(res_empty.issues), 1)
+            self.assertIn("ReadTimeout", res_empty.issues[0].error)
+            self.assertIn("ReadTimeout", buf_empty.getvalue())
