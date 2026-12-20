@@ -126,7 +126,7 @@ def build_proofreading_chunk_system(
     context_text = full_context.strip() or "（无额外上下文）"
 
     merge_rule = (
-        '- 当相邻 2~3 个片段明显属于同一句被误拆的日语台词（如因句中轻微停顿被拆开导致语序残缺）时，可合并为整句翻译：\n'
+        '- 当相邻多个片段明显属于同一句被误拆的日语台词（如因句中轻微停顿被拆开导致语序残缺）时，可合并为整句翻译：\n'
         '  {"index": 首片段index, "action": "merge", "mergeIndices": [首index, 次index], "sentences": ["合并后的完整中文句子。"]'
         + (', "scriptLine": 台词编号或null' if has_script else '')
         + '}\n'

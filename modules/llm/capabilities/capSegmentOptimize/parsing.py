@@ -144,7 +144,7 @@ def parse_proofreading_chunk_decisions(
     *,
     script_candidates: Mapping[int, str] | None = None,
     allow_merge: bool = True,
-    max_merge_count: int = 3,
+    max_merge_count: int = 8,
     max_merge_gap_ms: int = 2500,
     max_merge_duration_ms: int = 20000,
 ) -> dict[int, SegmentDecision] | None:
@@ -198,13 +198,39 @@ def parse_proofreading_chunk_decisions(
             continue
 
         if action in _MERGE_ACTIONS:
-            if not allow_merge:
-                continue
             raw_indices = item.get("mergeIndices")
             if raw_indices is None:
                 raw_indices = item.get("merge_indices")
             if raw_indices is None:
                 raw_indices = item.get("indices")
+
+            single_idx: int | None = None
+            if isinstance(raw_indices, list) and len(raw_indices) == 1 and type(raw_indices[0]) is int:
+                single_idx = raw_indices[0]
+            elif raw_indices is None:
+                raw_index = item.get("index")
+                single_idx = (
+                    raw_index
+                    if type(raw_index) is int
+                    else (chunk_indices[0] if len(chunk) == 1 and raw_index is None else None)
+                )
+            if single_idx is not None:
+                if single_idx not in block_by_index or single_idx in decisions:
+                    continue
+                cleaned = _clean_sentences(item)
+                if not cleaned:
+                    continue
+                decisions[single_idx] = SegmentDecision(
+                    index=single_idx,
+                    action="keep",
+                    sentences=("".join(cleaned),),
+                    reason=reason_text,
+                    script_line=matched_script,
+                )
+                continue
+
+            if not allow_merge:
+                continue
             if not isinstance(raw_indices, list) or not all(type(x) is int for x in raw_indices):
                 continue
             indices = list(raw_indices)

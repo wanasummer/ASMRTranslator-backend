@@ -477,6 +477,34 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual(good_merge[0].merged_indices, (0, 1))
         self.assertEqual(good_merge[1].action, "delete")
 
+        # 2b. Multi-clause (5-way) contiguous merge within 20s and single-index merge -> keep normalization
+        five_clauses = [
+            VTTBlock(36, 207750, 212670, "あんまり大きな声出しちゃ"),
+            VTTBlock(37, 213940, 214670, "ダメだよ"),
+            VTTBlock(38, 215140, 217580, "ほら、まだ学校だ"),
+            VTTBlock(39, 218740, 220930, "し、こんなことしてるのバレたら"),
+            VTTBlock(40, 221950, 223490, "大変だもんね."),
+        ]
+        five_merged = parse_proofreading_chunk_decisions(
+            '{"items":[{"index":36,"action":"merge","mergeIndices":[36,37,38,39,40],"sentences":["不能太大声哦，要是被发现就麻烦了。"]}]}',
+            five_clauses,
+            allow_merge=True,
+        )
+        assert five_merged is not None
+        self.assertEqual(five_merged[36].action, "merge")
+        self.assertEqual(five_merged[36].merged_indices, (36, 37, 38, 39, 40))
+        for follower in (37, 38, 39, 40):
+            self.assertEqual(five_merged[follower].action, "delete")
+
+        singleton_merge = parse_proofreading_chunk_decisions(
+            '{"items":[{"index":36,"action":"merge","mergeIndices":[36],"sentences":["不能太大声哦。"]}]}',
+            [five_clauses[0]],
+            allow_merge=False,
+        )
+        assert singleton_merge is not None
+        self.assertEqual(singleton_merge[36].action, "keep")
+        self.assertEqual(singleton_merge[36].sentences, ("不能太大声哦。",))
+
         # 3. Sequential cursor progression + merge output + fail-open degradation in SubtitleStage
         class _FakeGen:
             cache = None
@@ -527,6 +555,73 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual(out.blocks[0].source_text, "昨日買った本を全部読んだよ")
         self.assertTrue(out.blocks[1].skip_tts)
         self.assertTrue(out.warnings)
+
+    def test_proofreading_missing_recovery_preserves_contiguous_merge_and_syncs_singleton_prompt(self):
+        class _RecoveryGen:
+            cache = None
+
+            def __init__(self):
+                self.calls = []
+                self.responses = [
+                    "摘要",
+                    # First chunk call (0, 1, 2): decides 0 only, omits contiguous tail (1, 2).
+                    json.dumps({"items": [{"index": 0, "action": "keep", "sentences": ["你看，我们还在学校呢。"]}]}, ensure_ascii=False),
+                    # Contiguous missing run [1, 2]: merges 1+2 cleanly instead of splitting into duplicate singletons.
+                    json.dumps({"items": [{"index": 1, "action": "merge", "mergeIndices": [1, 2], "sentences": ["要是被人发现我们在做这种事，可就麻烦了。"]}]}, ensure_ascii=False),
+                    # Second chunk call (3, 4, 5): decides middle 4 only, leaving non-contiguous singletons [3] and [5].
+                    json.dumps({"items": [{"index": 4, "action": "keep", "sentences": ["中间句。"]}]}, ensure_ascii=False),
+                    # Singleton recovery for [3]: even if LLM emits single-index merge, it normalizes to keep.
+                    json.dumps({"items": [{"index": 3, "action": "merge", "mergeIndices": [3], "sentences": ["不能太大声哦。"]}]}, ensure_ascii=False),
+                    # Singleton recovery for [5]:
+                    json.dumps({"items": [{"index": 5, "action": "keep", "sentences": ["结尾句。"]}]}, ensure_ascii=False),
+                ]
+
+            def request_key(self, system, user, max_tokens):
+                return f"{len(self.calls)}:{hash(user)}"
+
+            async def complete(self, system, user, max_tokens=None):
+                self.calls.append((system, user, max_tokens))
+                return self.responses.pop(0)
+
+        cfg = LLMConfig(provider="openai", api_key="k", model="m", max_retries=0)
+        gen = _RecoveryGen()
+        caps = create_capabilities(cfg, runtime=gen)
+        blocks = (
+            VTTBlock(0, 0, 1500, "ほら、まだ学校だ"),
+            VTTBlock(1, 1700, 3200, "し、こんなことしてるのバレたら"),
+            VTTBlock(2, 3400, 4800, "大変だもんね."),
+            VTTBlock(3, 10000, 11500, "あんまり大きな声出しちゃ"),
+            VTTBlock(4, 11700, 13000, "真ん中"),
+            VTTBlock(5, 13200, 14500, "最後"),
+        )
+        with patch(
+            "modules.llm.capabilities.capSegmentOptimize.service.partition_proofreading_chunks",
+            return_value=[list(blocks[:3]), list(blocks[3:])],
+        ):
+            out = LLMSubtitleStage(cfg, caps).run(SubtitleStageInput(
+                blocks,
+                source="asr",
+                preserve_source_timeline=True,
+                transcripts={b.index: {"deepseek-asr": b.text} for b in blocks},
+                fail_open=True,
+            ))
+
+        # Contiguous tail recovery call (calls[2]) kept allow_merge=True prompt and carried block 0 in previousTranslations.
+        self.assertIn('"action": "merge"', gen.calls[2][0])
+        self.assertEqual(json.loads(gen.calls[2][1])["previousTranslations"], ["你看，我们还在学校呢。"])
+        # Singleton recovery calls (calls[4] and calls[5]) switched to allow_merge=False prompt.
+        self.assertIn("当前模式不允许跨片段合并", gen.calls[4][0])
+        self.assertIn("当前模式不允许跨片段合并", gen.calls[5][0])
+        self.assertEqual(
+            [(b.start_ms, b.end_ms, b.text, b.skip_tts) for b in out.blocks],
+            [
+                (0, 1500, "你看，我们还在学校呢。", False),
+                (1700, 4800, "要是被人发现我们在做这种事，可就麻烦了。", False),
+                (10000, 11500, "不能太大声哦。", False),
+                (11700, 13000, "中间句。", False),
+                (13200, 14500, "结尾句。", False),
+            ],
+        )
 
     def test_reference_slice_timeout_and_empty_exception_log_reason(self):
         class _RaisingAdapter(ASRAdapter):

@@ -195,14 +195,25 @@ class SegmentOptimizeCapability(BatchedCapability):
         full_context = format_full_context(blocks)
         has_script = bool(proof.lines)
         allow_merge = proof.allow_merge
-        system = build_proofreading_chunk_system(
+        system_no_merge = build_proofreading_chunk_system(
             summary,
             full_context,
             user_prompt=user_prompt,
-            allow_merge=allow_merge,
+            allow_merge=False,
             has_script=has_script,
         )
-        system_hash = hashlib.sha256(system.encode("utf-8")).hexdigest()
+        system_merge = (
+            build_proofreading_chunk_system(
+                summary,
+                full_context,
+                user_prompt=user_prompt,
+                allow_merge=True,
+                has_script=has_script,
+            )
+            if allow_merge
+            else system_no_merge
+        )
+        system_hash = hashlib.sha256(system_merge.encode("utf-8")).hexdigest()
         settings_snapshot = public_settings(asdict(self.cfg))
 
         chunks = partition_proofreading_chunks(blocks, proof.transcripts)
@@ -223,7 +234,7 @@ class SegmentOptimizeCapability(BatchedCapability):
             ]
             return cache_key({
                 "operation": "segment-optimize-proofread",
-                "version": 2,
+                "version": 3,
                 "index": block.index,
                 "speaker": getattr(block, "speaker", None),
                 "text": block.text,
@@ -255,6 +266,8 @@ class SegmentOptimizeCapability(BatchedCapability):
             sub_allow_merge: bool,
             allow_split_half: bool,
         ) -> dict[int, SegmentDecision]:
+            effective_allow_merge = bool(sub_allow_merge and len(sub_chunk) > 1)
+            active_system = system_merge if effective_allow_merge else system_no_merge
             user_text = format_proofreading_chunk_user(
                 sub_chunk,
                 proof.transcripts,
@@ -268,7 +281,7 @@ class SegmentOptimizeCapability(BatchedCapability):
 
             for attempt in range(self.cfg.max_retries + 1):
                 try:
-                    raw = await self.runtime.complete(system, user_text, max_tokens=budget)
+                    raw = await self.runtime.complete(active_system, user_text, max_tokens=budget)
                 except LLMError as error:
                     last_error = error
                     if not error.descriptor.retryable:
@@ -285,7 +298,7 @@ class SegmentOptimizeCapability(BatchedCapability):
                     raw,
                     sub_chunk,
                     script_candidates=script_candidates,
-                    allow_merge=sub_allow_merge,
+                    allow_merge=effective_allow_merge,
                 )
                 if parsed is not None:
                     break
@@ -301,7 +314,7 @@ class SegmentOptimizeCapability(BatchedCapability):
                         sub_chunk[:mid],
                         previous,
                         script_candidates,
-                        sub_allow_merge=sub_allow_merge,
+                        sub_allow_merge=effective_allow_merge,
                         allow_split_half=True,
                     )
                     next_prev = list(previous)
@@ -313,7 +326,7 @@ class SegmentOptimizeCapability(BatchedCapability):
                         sub_chunk[mid:],
                         next_prev,
                         script_candidates,
-                        sub_allow_merge=sub_allow_merge,
+                        sub_allow_merge=effective_allow_merge,
                         allow_split_half=True,
                     )
                     return {**left, **right}
@@ -335,16 +348,35 @@ class SegmentOptimizeCapability(BatchedCapability):
                 return out
 
             out = dict(parsed)
-            missing_blocks = [b for b in sub_chunk if b.index not in out]
-            if missing_blocks:
-                recovered = await _complete_subchunk(
-                    missing_blocks,
-                    previous,
-                    script_candidates,
-                    sub_allow_merge=False,
-                    allow_split_half=len(missing_blocks) > 1,
-                )
-                out.update(recovered)
+            if any(b.index not in out for b in sub_chunk):
+                runs: list[tuple[list[TextRow], list[str]]] = []
+                cur_run: list[TextRow] = []
+                rolling_prev = list(previous)
+                run_prev = list(previous)
+                for b in sub_chunk:
+                    d = out.get(b.index)
+                    if d is None:
+                        if not cur_run:
+                            run_prev = list(rolling_prev)
+                        cur_run.append(b)
+                    else:
+                        if cur_run:
+                            runs.append((cur_run, run_prev))
+                            cur_run = []
+                        if not d.degraded and d.action in ("keep", "merge"):
+                            rolling_prev.extend(d.sentences)
+                if cur_run:
+                    runs.append((cur_run, run_prev))
+
+                for run_blocks, prev_ctx in runs:
+                    recovered = await _complete_subchunk(
+                        run_blocks,
+                        prev_ctx,
+                        script_candidates,
+                        sub_allow_merge=effective_allow_merge and len(run_blocks) > 1,
+                        allow_split_half=len(run_blocks) > 1,
+                    )
+                    out.update(recovered)
             return out
 
         previous: list[str] = []
