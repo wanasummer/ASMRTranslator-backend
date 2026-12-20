@@ -8,6 +8,7 @@ import os
 import tempfile
 import threading
 import time
+import unicodedata
 from typing import Any, Callable, Protocol, Sequence
 
 import httpx
@@ -376,6 +377,14 @@ def project_reference_results(
     )
 
 
+def _has_lexical_speech(text: str) -> bool:
+    """Return True iff text contains at least one non-modifier letter or digit."""
+    return any(
+        (cat := unicodedata.category(ch))[0] in ("L", "N") and cat != "Lm"
+        for ch in text
+    )
+
+
 def promote_fallback_blocks(
     primary_blocks: Sequence[VTTBlock],
     final_slices: Sequence[SpeechRegion],
@@ -408,10 +417,14 @@ def promote_fallback_blocks(
                 obs for obs in obs_list
                 if obs.text.strip() and _overlap_ms(s_start, s_end, obs.start_ms, obs.end_ms) > 0
             ]
-            if hits:
-                chosen_backend = backend
-                chosen_obs = sorted(hits, key=lambda o: (o.start_ms, o.end_ms))
-                break
+            if not hits:
+                continue
+            ordered_hits = sorted(hits, key=lambda o: (o.start_ms, o.end_ms))
+            if not _has_lexical_speech("".join(obs.text.strip() for obs in ordered_hits)):
+                continue
+            chosen_backend = backend
+            chosen_obs = ordered_hits
+            break
 
         if chosen_backend is None:
             continue

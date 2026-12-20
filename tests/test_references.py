@@ -16,10 +16,13 @@ from modules.asr.models import ASRResult, ASRSegment, AudioChunk
 from modules.asr.qwen_asr_adapter import FunASRAdapter
 from modules.asr.references import (
     ParallelReferenceStage,
+    RawReferenceRun,
     ReferenceEngine,
     ReferenceInput,
+    ReferenceObservation,
     default_reference_concurrency,
     parse_references,
+    promote_fallback_blocks,
 )
 from modules.detect.contracts import AlignedSentenceBlock
 from modules.error import ASRError
@@ -676,3 +679,34 @@ class ReferenceTests(unittest.TestCase):
             self.assertEqual(len(res_empty.issues), 1)
             self.assertIn("ReadTimeout", res_empty.issues[0].error)
             self.assertIn("ReadTimeout", buf_empty.getvalue())
+
+    def test_promote_fallback_blocks_skips_punctuation_only_observations(self):
+        slices = (
+            SpeechRegion(0.0, 1.0, speech_start_ms=0, speech_end_ms=1000),
+            SpeechRegion(2.0, 3.0, speech_start_ms=2000, speech_end_ms=3000),
+            SpeechRegion(4.0, 5.0, speech_start_ms=4000, speech_end_ms=5000),
+            SpeechRegion(6.0, 7.0, speech_start_ms=6000, speech_end_ms=7000),
+            SpeechRegion(8.0, 9.0, speech_start_ms=8000, speech_end_ms=9000),
+        )
+        raw = RawReferenceRun(
+            observations_by_backend={
+                "qwen-audio-3.1-asr-flash": [
+                    ReferenceObservation("qwen-audio-3.1-asr-flash", 0, 1000, "…", False),
+                    ReferenceObservation("qwen-audio-3.1-asr-flash", 2000, 3000, "……", False),
+                    ReferenceObservation("qwen-audio-3.1-asr-flash", 4000, 5000, "ーーー", False),
+                    ReferenceObservation("qwen-audio-3.1-asr-flash", 6000, 7000, "♡♪", False),
+                    ReferenceObservation("qwen-audio-3.1-asr-flash", 8000, 9000, "...", False),
+                ],
+                "fun-asr": [
+                    ReferenceObservation("fun-asr", 8000, 9000, "おはよう", False),
+                ],
+            },
+            issues=(),
+            elapsed_seconds=0.0,
+            engine_stats={},
+        )
+        blocks, issues = promote_fallback_blocks([], slices, raw, "deepseek-asr")
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual((blocks[0].start_ms, blocks[0].end_ms, blocks[0].text), (8000, 9000, "おはよう"))
+        self.assertEqual(len(issues), 1)
+        self.assertEqual(issues[0].backend, "fun-asr")

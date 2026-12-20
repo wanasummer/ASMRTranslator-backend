@@ -13,6 +13,7 @@ from modules.llm import LLMConfig, runtime as llm_runtime
 from modules.llm.capabilities.capSegmentOptimize.parsing import parse_segment_decision
 from modules.llm.capabilities.capSegmentOptimize.prompts import (
     DEFAULT_USER_PROMPT_FALLBACK,
+    build_proofreading_chunk_system,
     build_segment_system,
     format_full_context,
     format_segment_user,
@@ -72,6 +73,16 @@ class SegmentOptimizePromptTests(unittest.TestCase):
         )
         self.assertNotIn("情绪标签", system_locked)
         self.assertIn("只放 1 个字符串", system_locked)
+
+        proof_system = build_proofreading_chunk_system(
+            "清晨问候", ctx, user_prompt="自定义要求"
+        )
+        for prompt_text in (system_asr, proof_system):
+            self.assertIn("严禁将舔耳", prompt_text)
+            self.assertIn("舔舐的声音", prompt_text)
+            self.assertNotIn("[whispering]", prompt_text)
+            self.assertNotIn("(laughs)", prompt_text)
+            self.assertNotIn("情绪标签", prompt_text)
 
     def test_anthropic_official_endpoint_adds_ephemeral_cache_control_for_long_system(self):
         long_system = "固定上下文\n" * 400
