@@ -12,8 +12,9 @@ import base64
 import io
 import os
 import wave
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Optional, Sequence
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
@@ -29,6 +30,66 @@ from .provider import ASRProviderSpec, AvailabilityResult, config_text
 
 _UPLOAD_POLICY_URL = "https://dashscope.aliyuncs.com/api/v1/uploads"
 _DASHSCOPE_BASE_URL = "https://dashscope.aliyuncs.com/api/v1"
+
+
+def _normalized_result_url_path(raw_url: str) -> str:
+    url = raw_url.strip()
+    if not url:
+        return ""
+    if url.startswith("oss://"):
+        return unquote(url[len("oss://"):]).lstrip("/")
+    return unquote(urlsplit(url).path).lstrip("/")
+
+
+def _match_batch_result_item(
+    file_url: str,
+    object_name: str,
+    raw_results: Sequence[object],
+    pos: int,
+    uploaded_count: int,
+) -> Optional[dict]:
+    """Match one uploaded clip to its DashScope batch subtask result without cross-slice drift.
+
+    When ``X-DashScope-OssResourceResolve: enable`` is used, DashScope rewrites
+    ``oss://<upload_dir>/<object_name>`` into a signed ``https://...`` URL and may
+    return ``output["results"]`` in subtask completion order rather than input order.
+    """
+    dict_items = [item for item in raw_results if isinstance(item, dict)]
+    if not dict_items:
+        return None
+
+    for item in dict_items:
+        if item.get("file_url") == file_url:
+            return item
+
+    expected_key = _normalized_result_url_path(file_url)
+    if expected_key:
+        for item in dict_items:
+            candidate_url = item.get("file_url")
+            if not isinstance(candidate_url, str) or not candidate_url.strip():
+                continue
+            candidate_path = _normalized_result_url_path(candidate_url)
+            if candidate_path == expected_key or candidate_path.endswith(f"/{expected_key}"):
+                return item
+
+    if object_name:
+        for item in dict_items:
+            candidate_url = item.get("file_url")
+            if not isinstance(candidate_url, str) or not candidate_url.strip():
+                continue
+            candidate_name = PurePosixPath(_normalized_result_url_path(candidate_url)).name
+            if candidate_name == object_name:
+                return item
+
+    has_any_file_url = any(
+        isinstance(item.get("file_url"), str) and item["file_url"].strip()
+        for item in dict_items
+    )
+    if not has_any_file_url and len(raw_results) == uploaded_count and pos < len(raw_results):
+        fallback = raw_results[pos]
+        if isinstance(fallback, dict):
+            return fallback
+    return None
 
 
 def _workspace_base_url(workspace_id: str) -> str:
@@ -371,22 +432,24 @@ class FunASRAdapter(ASRAdapter):
         timeout_sec: float,
         upload_sem: asyncio.Semaphore,
     ) -> None:
-        async def _upload_idx(idx: int) -> tuple[int, str | Exception]:
+        async def _upload_idx(idx: int) -> tuple[int, tuple[str, str] | Exception]:
             path = paths[idx]
+            object_name = f"{idx}_{Path(path).name}"
             async with upload_sem:
                 try:
-                    oss_url = await self._upload(client, path, object_name=f"{idx}_{Path(path).name}")
-                    return idx, oss_url
+                    oss_url = await self._upload(client, path, object_name=object_name)
+                    return idx, (object_name, oss_url)
                 except Exception as exc:  # noqa: BLE001
                     return idx, exc
 
         upload_pairs = await asyncio.gather(*(_upload_idx(idx) for idx in chunk_indices))
-        uploaded: list[tuple[int, str]] = []
+        uploaded: list[tuple[int, str, str]] = []
         for idx, value in upload_pairs:
             if isinstance(value, Exception):
                 outcomes[idx] = value
             else:
-                uploaded.append((idx, value))
+                object_name, oss_url = value
+                uploaded.append((idx, object_name, oss_url))
         if not uploaded:
             return
 
@@ -402,7 +465,7 @@ class FunASRAdapter(ASRAdapter):
                 headers=headers,
                 json={
                     "model": "fun-asr",
-                    "input": {"file_urls": [url for _, url in uploaded]},
+                    "input": {"file_urls": [url for _, _, url in uploaded]},
                     "parameters": {"language_hints": [language]},
                 },
             )
@@ -422,7 +485,7 @@ class FunASRAdapter(ASRAdapter):
                     break
                 if status in {"FAILED", "CANCELED", "UNKNOWN"}:
                     if is_no_speech(output):
-                        for idx, _ in uploaded:
+                        for idx, _, _ in uploaded:
                             outcomes[idx] = ASRResult("", wav_duration(paths[idx]), language, [])
                         return
                     raise ASRError(f"Fun-ASR 批量任务失败：{output.get('message') or status}")
@@ -430,24 +493,24 @@ class FunASRAdapter(ASRAdapter):
                     raise ASRError("Fun-ASR 批量任务等待超时")
                 await asyncio.sleep(self.poll_interval)
         except ASRNoSpeechError:
-            for idx, _ in uploaded:
+            for idx, _, _ in uploaded:
                 outcomes[idx] = ASRResult("", wav_duration(paths[idx]), language, [])
             return
         except Exception as exc:  # noqa: BLE001
-            for idx, _ in uploaded:
+            for idx, _, _ in uploaded:
                 outcomes[idx] = exc
             return
 
         raw_results = output.get("results") or []
-        by_url: dict[str, dict] = {}
-        for item in raw_results:
-            if isinstance(item, dict) and isinstance(item.get("file_url"), str):
-                by_url[item["file_url"]] = item
 
-        async def _fetch_one(pos: int, idx: int, file_url: str) -> None:
-            item = by_url.get(file_url)
-            if item is None and pos < len(raw_results) and isinstance(raw_results[pos], dict):
-                item = raw_results[pos]
+        async def _fetch_one(pos: int, idx: int, object_name: str, file_url: str) -> None:
+            item = _match_batch_result_item(
+                file_url,
+                object_name,
+                raw_results,
+                pos,
+                len(uploaded),
+            )
             if not isinstance(item, dict):
                 outcomes[idx] = ASRError("Fun-ASR 批量任务缺少子任务结果")
                 return
@@ -468,7 +531,10 @@ class FunASRAdapter(ASRAdapter):
             except Exception as exc:  # noqa: BLE001
                 outcomes[idx] = exc
 
-        await asyncio.gather(*(_fetch_one(pos, idx, url) for pos, (idx, url) in enumerate(uploaded)))
+        await asyncio.gather(*(
+            _fetch_one(pos, idx, object_name, url)
+            for pos, (idx, object_name, url) in enumerate(uploaded)
+        ))
 
     async def _transcribe(self, client: httpx.AsyncClient, audio_path: str, language: str, timestamps: bool) -> ASRResult:
         oss_url = await self._upload(client, audio_path)

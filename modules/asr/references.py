@@ -117,6 +117,11 @@ def _format_reference_error(exc: BaseException, timeout_sec: float | None = None
     return type(exc).__name__
 
 
+def _reference_cache_version(backend: str) -> int:
+    # Bump fun-asr cache schema after fixing DashScope oss:// -> https:// batch alignment.
+    return 3 if backend == "fun-asr" else 2
+
+
 def default_reference_concurrency(backend: str, user_max: int) -> int:
     """Return engine-appropriate concurrency without overwhelming rate-limited backends."""
     base = max(1, int(user_max) if user_max else 3)
@@ -571,8 +576,9 @@ class ParallelReferenceStage:
 
             pending: list[tuple[CoarseSpan, str]] = []
             engine_cached = 0
+            cache_ver = _reference_cache_version(engine.backend)
             for span in spans:
-                key = cache_key([2, digest, engine.backend, settings, span.start_ms, span.end_ms])
+                key = cache_key([cache_ver, digest, engine.backend, settings, span.start_ms, span.end_ms])
                 loaded = _observations_from_cache(engine.backend, span, self.cache.load(key))
                 if loaded is not None:
                     observations_by_backend[engine.backend].extend(loaded)
@@ -963,8 +969,10 @@ class ParallelReferenceStage:
             settings = public_settings(engine.kwargs)
             stat = {"ok": 0, "failed": 0, "cached": 0, "elapsedSeconds": 0.0}
 
+            cache_ver = _reference_cache_version(engine.backend)
+
             def _call(span: CoarseSpan) -> tuple[CoarseSpan, list[ReferenceObservation] | None, Exception | None]:
-                key = cache_key([2, digest, engine.backend, settings, span.start_ms, span.end_ms])
+                key = cache_key([cache_ver, digest, engine.backend, settings, span.start_ms, span.end_ms])
                 loaded = _observations_from_cache(engine.backend, span, self.cache.load(key))
                 if loaded is not None:
                     stat["cached"] += 1

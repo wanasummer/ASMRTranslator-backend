@@ -383,6 +383,72 @@ class ReferenceTests(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_fun_asr_transcribe_batch_aligns_https_resolved_urls_out_of_order_and_missing(self):
+        async def _run():
+            with tempfile.TemporaryDirectory() as tmp:
+                p0 = Path(tmp) / "slice.wav"
+                p1 = Path(tmp) / "silent.wav"
+                p2 = Path(tmp) / "日本語 クリップ.wav"
+                _write_wav(p0, 1.0)
+                _write_wav(p1, 1.0)
+                _write_wav(p2, 1.0)
+                submits = []
+
+                async def handler(request: httpx.Request) -> httpx.Response:
+                    if request.url.path.endswith("/uploads"):
+                        return httpx.Response(200, json={"data": {
+                            "upload_host": "https://upload.example.com",
+                            "upload_dir": "tmp/batch",
+                            "oss_access_key_id": "id",
+                            "policy": "pol",
+                            "signature": "sig",
+                        }})
+                    if request.url.host == "upload.example.com":
+                        return httpx.Response(200)
+                    if request.url.path.endswith("/services/audio/asr/transcription"):
+                        payload = json.loads(request.content)
+                        submits.append(payload["input"]["file_urls"])
+                        return httpx.Response(200, json={"output": {"task_id": "batch-oos"}})
+                    if request.url.path.endswith("/tasks/batch-oos"):
+                        # Simulate DashScope OssResourceResolve rewriting oss:// -> signed https://,
+                        # returning subtasks in reverse completion order, and omitting p1.
+                        from urllib.parse import quote
+                        u0 = quote(submits[0][0][len("oss://"):], safe="/")
+                        u2 = quote(submits[0][2][len("oss://"):], safe="/")
+                        return httpx.Response(200, json={"output": {
+                            "task_status": "SUCCEEDED",
+                            "results": [
+                                {
+                                    "file_url": f"https://dashscope-instant.oss-cn-beijing.aliyuncs.com/{u2}?Expires=99&Signature=s2",
+                                    "subtask_status": "SUCCEEDED",
+                                    "transcription_url": "https://res.example.com/2.json",
+                                },
+                                {
+                                    "file_url": f"https://dashscope-instant.oss-cn-beijing.aliyuncs.com/{u0}?Expires=99&Signature=s0",
+                                    "subtask_status": "SUCCEEDED",
+                                    "transcription_url": "https://res.example.com/0.json",
+                                },
+                            ],
+                        }})
+                    if str(request.url) == "https://res.example.com/0.json":
+                        return httpx.Response(200, json={"transcripts": [{"text": "先頭のセリフ"}]})
+                    if str(request.url) == "https://res.example.com/2.json":
+                        return httpx.Response(200, json={"transcripts": [{"text": "三番目のセリフ"}]})
+                    return httpx.Response(404)
+
+                async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                    outcomes = await FunASRAdapter(api_key="k", poll_interval=0.01).transcribe_batch(
+                        [str(p0), str(p1), str(p2)], client=client, batch_size=20
+                    )
+                self.assertIsInstance(outcomes[0], ASRResult)
+                self.assertEqual(outcomes[0].text, "先頭のセリフ")
+                # Omitted middle subtask must NOT steal p0 or p2's transcript via positional fallback.
+                self.assertIsInstance(outcomes[1], ASRError)
+                self.assertIsInstance(outcomes[2], ASRResult)
+                self.assertEqual(outcomes[2].text, "三番目のセリフ")
+
+        asyncio.run(_run())
+
     def test_chunking_sequential_context_merge_and_fail_open(self):
         # 1. Dual-cap + pause-boundary chunking
         rows = [
