@@ -9,6 +9,7 @@ import time
 from typing import Any, Optional
 
 from .asr import artifacts as asr_artifacts
+from .asr.calibration import AsrCalibrationInput, AsrCalibrationStage, write_calibration_audit
 from .asr.stage import AsrStage, AsrStageInput, resolve_post_detect_references
 from .audio.preprocessing import create_audio_preprocessor
 from . import detect as detect_mod
@@ -23,7 +24,9 @@ from .detect.contracts import DetectStageInput
 from .error import ExportError, PipelineError, TtsError, descriptor, run_required_stage as _required_stage, unexpected_error
 from .ffmpeg import get_audio_duration
 from .io import intermediate_dir
+from .llm import LLMConfig, is_configured
 from .llm.contracts import ReferenceSpan
+from .llm.factory import create_capabilities
 from .pipeline_logger import print_progress
 from .pool_manager import PoolConfig
 from .proofreading import resolve_proofreading
@@ -216,11 +219,19 @@ def run_pipeline_with_config(
             analysis_audio = _required_stage("AUDIO_DSP_FAILED", preparation.prepare, audio_path, Path(stage_artifacts_dir))
             if config.uvr_enabled and not vtt_path:
                 print_progress("prepare", "正在进行人声分离", 1, 1)
+            llm_calibration_cfg: LLMConfig | None = None
+            if config.llm_kwargs:
+                candidate_llm_cfg = LLMConfig(**config.llm_kwargs)
+                if is_configured(candidate_llm_cfg) and candidate_llm_cfg.translate_enabled:
+                    llm_calibration_cfg = candidate_llm_cfg
+            llm_calibration_active = llm_calibration_cfg is not None
+
             asr_cache_key = None
             if not vtt_path and os.path.isfile(audio_path):
                 vad_cache_cfg = {k: v for k, v in config.vad_cfg.items() if k != "worker_root"}
                 asr_cache_key = cache_key({
-                    "stage_contract_version": 9,
+                    "stage_contract_version": 10,
+                    "asr_calibration_llm": llm_calibration_active,
                     "analysis_audio": analysis_audio.identity,
                     "audio": file_digest(audio_path),
                     "backend": config.asr_backend,
@@ -291,6 +302,39 @@ def run_pipeline_with_config(
                 primary_degraded = asr_res.primary_degraded
                 raw_ref_run = asr_res.raw_ref_run
                 proofreading_warnings.extend(asr_res.warnings)
+
+                if asr_output_language == "ja" and blocks:
+                    cal_caps = (
+                        create_capabilities(llm_calibration_cfg, cache_dir=cache_dir)
+                        if llm_calibration_cfg is not None
+                        else None
+                    )
+                    cal_res = AsrCalibrationStage(
+                        llm_detect=cal_caps.asr_detect if cal_caps else None,
+                        boundary_analyzer=cal_caps.asr_boundary if cal_caps else None,
+                        resolver=cal_caps.asr_resolve if cal_caps else None,
+                        summarizer=cal_caps.summary if cal_caps else None,
+                    ).run(AsrCalibrationInput(
+                        audio_path=analysis_audio.path,
+                        blocks=tuple(blocks),
+                        asr_backend=config.asr_backend,
+                        asr_kwargs=dict(config.asr_kwargs or {}),
+                        language=asr_output_language,
+                    ))
+                    blocks = list(cal_res.blocks)
+                    proofreading_warnings.extend(cal_res.warnings)
+                    if cal_res.stats.flagged > 0:
+                        st = cal_res.stats
+                        print(
+                            f"       [asr-calibrate] 检出 {st.flagged} 段异常："
+                            f"重试恢复 {st.recovered_retry2}，扩窗恢复 {st.recovered_retry3}，"
+                            f"LLM 裁决保留 {st.resolved_keep}，移除纯噪 {st.removed_noise}"
+                        )
+                    if artifacts_dir and cal_res.audit_records:
+                        try:
+                            write_calibration_audit(artifacts_dir, cal_res)
+                        except Exception as exc:
+                            print(f"       [warn] ASR 校准审计写入失败: {exc}")
 
                 if (
                     asr_output_language == "ja"

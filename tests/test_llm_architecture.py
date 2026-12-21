@@ -23,7 +23,15 @@ class LLMArchitectureTests(unittest.TestCase):
     def test_capabilities_share_injected_runtime_and_registry_is_extensible(self):
         runtime = LLMRuntime(LLMConfig())
         capabilities = create_capabilities(LLMConfig(), runtime=runtime)
-        for capability in (capabilities.summary, capabilities.translation, capabilities.polish, capabilities.segment_optimize):
+        for capability in (
+            capabilities.summary,
+            capabilities.translation,
+            capabilities.polish,
+            capabilities.segment_optimize,
+            capabilities.asr_detect,
+            capabilities.asr_boundary,
+            capabilities.asr_resolve,
+        ):
             self.assertIs(capability.runtime, runtime)
         with patch.dict(CAPABILITIES, {'custom': SummaryCapability}):
             self.assertIsInstance(create_capability('custom', runtime, LLMConfig()), SummaryCapability)

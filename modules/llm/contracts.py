@@ -62,6 +62,22 @@ class Proofreading:
     fail_open: bool = True
 
 
+@dataclass(frozen=True)
+class AsrBoundaryDecision:
+    """Diagnosis for whether retry #3 should expand the ASR clip window."""
+    expand_left: bool
+    expand_right: bool
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class AsrResolveDecision:
+    """Final arbiter decision after 3 failed Japanese ASR attempts."""
+    action: Literal["keep", "delete"]
+    text: str = ""
+    reason: str = ""
+
+
 class TextGenerator(Protocol):
     cache: ResultCache | None
     def request_key(self, system: str, user: str, max_tokens: int | None) -> str: ...
@@ -97,6 +113,32 @@ class SegmentOptimize(Protocol):
         proof: Proofreading | None = None,
         on_progress: Callable[[int, int], None] | None = None,
     ) -> dict[int, SegmentDecision]: ...
+
+
+class AsrDetect(Protocol):
+    async def detect_chinese(self, rows: Sequence[TextRow]) -> set[int]: ...
+
+
+class AsrBoundary(Protocol):
+    async def diagnose(
+        self,
+        current_attempts: Sequence[str],
+        prev_texts: Sequence[str],
+        next_texts: Sequence[str],
+        *,
+        start_ms: int,
+        end_ms: int,
+    ) -> AsrBoundaryDecision: ...
+
+
+class AsrResolve(Protocol):
+    async def resolve(
+        self,
+        attempts: Sequence[str],
+        summary: str,
+        prev_texts: Sequence[str],
+        next_texts: Sequence[str],
+    ) -> AsrResolveDecision: ...
 
 
 class Provider(Protocol):

@@ -154,6 +154,7 @@ class ReferenceTests(unittest.TestCase):
             )
             fake_chunk = AudioChunk("slice_0000", 0.0, 3.0, str(source))
             llm_responses = [
+                '{"flagged": []}',
                 "睡前问候",
                 json.dumps({
                     "items": [
@@ -198,9 +199,9 @@ class ReferenceTests(unittest.TestCase):
                 self.assertEqual(ref_adapter.calls, 1)
                 self.assertEqual(extract_mock.call_args.kwargs["sample_rate"], 16000)
                 self.assertEqual(extract_mock.call_args.kwargs["channels"], 1)
-                # 1 summary + 1 chunked proofreading call (instead of 5 calls).
-                self.assertEqual(complete.await_count, 2)
-                chunk_user = json.loads(complete.await_args_list[1].args[1])
+                # 1 capAsrDetect + 1 summary + 1 chunked proofreading call (cached on 2nd run).
+                self.assertEqual(complete.await_count, 3)
+                chunk_user = json.loads(complete.await_args_list[2].args[1])
                 self.assertEqual(chunk_user["scriptCandidates"], {"1": "おかえり。", "2": "おやすみ。"})
                 self.assertEqual(chunk_user["items"][0]["asr"], {"fish-asr": "おかえり", "mimo-asr": "お帰り"})
                 audit = read_json(output / "llm_subtitles/decisions.json")["records"]
