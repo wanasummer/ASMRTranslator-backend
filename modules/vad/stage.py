@@ -10,7 +10,7 @@ from .analysis import analyze_regions, identify_regions
 from .artifacts import write_analysis, write_initial_regions, write_vad_output
 from .contracts import VadAnalysisError
 from .factory import create_vad, resolve_vad_config
-from .segments import optimize_asmr_segments
+from .segments import find_energy_valley, optimize_asmr_segments
 
 _VAD_OPTIMIZE_KEYS = (
     "min_sec", "target_min_sec", "target_max_sec", "max_sec",
@@ -20,6 +20,28 @@ _VAD_OPTIMIZE_KEYS = (
 
 def _vad_optimize_kwargs(vad_cfg: dict) -> dict:
     return {k: vad_cfg[k] for k in _VAD_OPTIMIZE_KEYS if k in vad_cfg}
+
+
+def _make_lazy_valley_finder(audio_path: str):
+    """Load 16 kHz mono PCM only if an over-long segment actually needs splitting."""
+    state: dict = {"loaded": False, "samples": None}
+
+    def _find(target_sec: float, search_start_sec: float, search_end_sec: float) -> float:
+        if not state["loaded"]:
+            state["loaded"] = True
+            try:
+                from .native import load_wav_16k_mono
+                state["samples"] = load_wav_16k_mono(audio_path)
+            except Exception:  # noqa: BLE001 — degrade gracefully to nominal cut
+                state["samples"] = None
+        samples = state["samples"]
+        if not samples:
+            return target_sec
+        return find_energy_valley(
+            samples, 16000, target_sec, search_start_sec, search_end_sec,
+        )
+
+    return _find
 
 
 def run_vad_stage(audio_path: str, vad_cfg: dict, output_dir: str) -> list:
@@ -35,6 +57,7 @@ def run_vad_stage(audio_path: str, vad_cfg: dict, output_dir: str) -> list:
     final_slices = optimize_asmr_segments(
         raw_regions,
         audio_duration_sec=get_audio_duration(audio_path),
+        cut_finder=_make_lazy_valley_finder(audio_path),
         **_vad_optimize_kwargs(resolved),
     )
     write_vad_output(output_dir, raw_regions, final_slices, resolved)
@@ -56,6 +79,7 @@ def run_analysis_stage(audio_path, vad_config, output_dir):
     extractions, analysis = analyze_regions(
         raw,
         {**vad_config, "audio_duration_sec": get_audio_duration(audio_path)},
+        cut_finder=_make_lazy_valley_finder(audio_path),
     )
     write_analysis(output_dir, analysis)
     return [replace(region, asr_slice=slice_contract)

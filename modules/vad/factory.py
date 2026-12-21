@@ -26,7 +26,7 @@ def _create_fsmn_vad(config: VadConfig) -> VADEngine:
     try:
         return FSMNVAD(
             model=config.get("model", "fsmn-vad"),
-            max_single_segment_time=config.get("max_single_segment_time", 25000),
+            max_single_segment_time=config.get("max_single_segment_time", 60000),
             max_end_silence_time=config.get("max_end_silence_time", 1500),
             strict=config.get("strict", False),
         )

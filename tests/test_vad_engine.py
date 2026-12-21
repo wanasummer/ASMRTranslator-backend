@@ -140,7 +140,7 @@ class CreateVadWiringTest(unittest.TestCase):
         with mock.patch("modules.vad.engine._load_native_vad", return_value=fake):
             vad = create_vad({"enabled": True})
         self.assertEqual(vad.max_end_silence_time, 1500)
-        self.assertEqual(vad.max_single_segment_time, 25000)
+        self.assertEqual(vad.max_single_segment_time, 60000)
 
 
 class WriteVadOutputTest(unittest.TestCase):

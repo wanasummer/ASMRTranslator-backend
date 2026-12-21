@@ -53,7 +53,7 @@ class FSMNVAD(VADEngine):
     def __init__(
         self,
         model: str = "fsmn-vad",
-        max_single_segment_time: int = 25000,
+        max_single_segment_time: int = 60000,
         max_end_silence_time: int = 1500,
         device: str = "cpu",
         strict: bool = False,

@@ -156,7 +156,7 @@ class TranscribeSlicesTest(unittest.TestCase):
         from modules.asr.slice_engine import _collapse_overlapping_slices
         slices = optimize_asmr_segments([SpeechRegion(0, 40)])
         collapsed = _collapse_overlapping_slices(slices)
-        self.assertEqual([(r.start, r.end) for r in collapsed], [(0, 20), (20, 39), (39, 40)])
+        self.assertEqual([(r.start, r.end) for r in collapsed], [(0, 20), (20, 40)])
         self.assertEqual(slices[0].end, 20.4)
 
     def test_whole_chunk_asr_with_small_gap_keeps_own_slice_and_bounds(self):

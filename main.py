@@ -196,9 +196,9 @@ Examples:
     parser.add_argument("--vad-max-end-silence-time", type=int, default=1500,
                         help="FSMN-VAD pause (ms) that splits a sentence; "
                              "passed per generate() call (default: 1500)")
-    parser.add_argument("--vad-max-single-segment-time", type=int, default=25000,
+    parser.add_argument("--vad-max-single-segment-time", type=int, default=60000,
                         help="FSMN-VAD max voiced segment length (ms); read at "
-                             "AutoModel build time (default: 25000)")
+                             "AutoModel build time (default: 60000)")
     parser.add_argument("--vad-min-sec", type=float, default=0.3,
                         help="Fragments shorter than this (s) may be merged (default: 0.3)")
     parser.add_argument("--vad-target-min-sec", type=float, default=5.0,

@@ -594,7 +594,7 @@ def run_pipeline(
     asr_max_concurrent: int = 3,
     vad_enabled: bool = True,
     vad_max_end_silence_time: int = 1500,
-    vad_max_single_segment_time: int = 25000,
+    vad_max_single_segment_time: int = 60000,
     vad_min_sec: float = 0.3,
     vad_target_min_sec: float = 5.0,
     vad_target_max_sec: float = 25.0,
