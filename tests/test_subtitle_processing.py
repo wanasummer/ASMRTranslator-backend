@@ -194,6 +194,23 @@ class BuildSentenceBlocksTest(unittest.TestCase):
         out = timeline._build_sentence_blocks(blocks, {1: ['再见。']})
         self.assertEqual([(b.index, b.text, b.start_ms, b.end_ms, b.skip_tts) for b in out], [(0, '', 0, 5000, True), (1, '再见。', 5000, 10000, False)])
 
+    def test_fallback_skip_clears_text_and_keeps_source_text_in_all_modes(self):
+        for kwargs in (
+            {"preserve_source_timeline": True},
+            {"preserve_timeline": True},
+            {},
+        ):
+            with self.subTest(kwargs=kwargs):
+                blocks = [VTTBlock(0, 0, 2000, '…じゃあ、', source_text='…じゃあ、')]
+                out = timeline._build_sentence_blocks(
+                    blocks, {}, fallback_skip_indices={0}, **kwargs
+                )
+                self.assertEqual(len(out), 1)
+                self.assertTrue(out[0].skip_tts)
+                self.assertFalse(out[0].translation_available)
+                self.assertEqual(out[0].text, '')
+                self.assertEqual(out[0].source_text, '…じゃあ、')
+
     def test_partial_translation_discards_only_missing(self):
         blocks = _slices()
         per_slice = {1: ['再见。']}

@@ -74,6 +74,7 @@ def _build_sentence_blocks(
                 out.append(replace(
                     block,
                     index=len(out),
+                    text="",
                     source_text=source_text,
                     skip_tts=True,
                     translation_available=False,
@@ -81,7 +82,14 @@ def _build_sentence_blocks(
                 continue
             sentences = per_slice.get(block.index, ()) if not block.skip_tts else ()
             if not sentences:
-                out.append(replace(block, index=len(out), source_text=source_text, skip_tts=True))
+                out.append(replace(
+                    block,
+                    index=len(out),
+                    text="",
+                    source_text=source_text,
+                    skip_tts=True,
+                    translation_available=False,
+                ))
             elif merged_groups and block.index in merged_groups:
                 group = [blocks_by_index[idx] for idx in merged_groups[block.index] if idx in blocks_by_index]
                 if not group:
@@ -118,6 +126,7 @@ def _build_sentence_blocks(
                 out.append(replace(
                     block,
                     index=len(out),
+                    text="",
                     source_text=source_text,
                     skip_tts=True,
                     translation_available=False,
@@ -125,7 +134,14 @@ def _build_sentence_blocks(
                 continue
             sentences = per_slice.get(block.index, ()) if not block.skip_tts else ()
             if not sentences:
-                out.append(replace(block, index=len(out), source_text=source_text, skip_tts=True))
+                out.append(replace(
+                    block,
+                    index=len(out),
+                    text="",
+                    source_text=source_text,
+                    skip_tts=True,
+                    translation_available=False,
+                ))
             else:
                 for text in sentences:
                     out.append(replace(
@@ -144,12 +160,13 @@ def _build_sentence_blocks(
             continue
         if b.skip_tts or b.index in fallback_skip_indices:
             # A previous stage (or fail-open fallback) classified this slice as original-only.
-            # Preserve its complete VAD window without exposing it to translation.
+            # Keep source_text while clearing text so Chinese draft never shows raw Japanese.
             out.append(VTTBlock(
                 index=next_index, start_ms=b.start_ms, end_ms=b.end_ms,
-                text=b.text, speaker=b.speaker,
+                text="", speaker=b.speaker,
                 speaker_confidence=b.speaker_confidence, skip_tts=True,
                 source_text=getattr(b, "source_text", "") or b.text,
+                translation_available=False,
             ))
             next_index += 1
             continue

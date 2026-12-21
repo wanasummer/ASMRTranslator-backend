@@ -557,6 +557,8 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual((out.blocks[0].start_ms, out.blocks[0].end_ms, out.blocks[0].text), (0, 2200, "昨晚买的书我读完了。"))
         self.assertEqual(out.blocks[0].source_text, "昨日買った本を全部読んだよ")
         self.assertTrue(out.blocks[1].skip_tts)
+        self.assertEqual(out.blocks[1].text, "")
+        self.assertEqual(out.blocks[1].source_text, "壊れた段")
         self.assertTrue(out.warnings)
 
     def test_proofreading_missing_recovery_preserves_contiguous_merge_and_syncs_singleton_prompt(self):
