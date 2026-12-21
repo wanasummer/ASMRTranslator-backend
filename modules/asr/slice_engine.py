@@ -428,9 +428,24 @@ def process_audio(
             temp_slice_dir.cleanup()
 
     # 3. Absolute timestamps + normalize + cross-chunk overlap dedup.
+    _, collapsed_by_orig = _collapse_overlapping_slices_with_index(slices)
+    chunk_to_orig_idx = (
+        {id(c): idx for idx, c in enumerate(chunks)}
+        if len(chunks) == len(slices)
+        else {}
+    )
     abs_segs: list[ASRSegment] = []
     for chunk, result in pairs:
-        abs_segs.extend(to_absolute(chunk, result))
+        orig_idx = chunk_to_orig_idx.get(id(chunk))
+        speech_region = collapsed_by_orig.get(orig_idx) if orig_idx is not None else None
+        if speech_region is not None and _is_whole_chunk_result(chunk, result):
+            abs_segs.append(ASRSegment(
+                text=result.segments[0].text,
+                start=speech_region.start,
+                end=speech_region.end,
+            ))
+        else:
+            abs_segs.extend(to_absolute(chunk, result))
     abs_segs = dedupe_overlaps(abs_segs)
     if not abs_segs and any(result.text for _, result in pairs):
         print("       [warn] ASR 返回了文本但没有时间戳切片（segments 为空）。"
@@ -462,6 +477,40 @@ def process_audio(
     return sentences
 
 
+def _is_whole_chunk_result(chunk: AudioChunk, result: ASRResult) -> bool:
+    """Return True when an untimestamped engine emitted one full-chunk segment."""
+    if len(result.segments) != 1:
+        return False
+    chunk_dur = max(0.0, chunk.end - chunk.start)
+    if chunk_dur <= 0.0:
+        return False
+    seg = result.segments[0]
+    if seg.start > 0.05:
+        return False
+    return abs(seg.end - chunk_dur) <= max(0.15, 0.05 * chunk_dur)
+
+
+def _collapse_overlapping_slices_with_index(slices):
+    """Collapse overlapping slices and map each original index to its trimmed span."""
+    from dataclasses import replace
+    from ..vad.timeline import speech_bounds_ms
+    ordered = []
+    by_orig_index = {}
+    for orig_idx, r in sorted(enumerate(slices), key=lambda item: item[1].start):
+        speech_start, speech_end = speech_bounds_ms(r)
+        r = replace(r, start=speech_start / 1000, end=speech_end / 1000)
+        if not ordered:
+            ordered.append(r)
+            by_orig_index[orig_idx] = r
+            continue
+        start = max(r.start, ordered[-1].end)
+        if start < r.end:
+            trimmed = replace(r, start=start)
+            ordered.append(trimmed)
+            by_orig_index[orig_idx] = trimmed
+    return ordered, by_orig_index
+
+
 def _collapse_overlapping_slices(slices):
     """Order slices and trim overlaps so the subtitle timeline never double-covers.
 
@@ -471,19 +520,44 @@ def _collapse_overlapping_slices(slices):
     slice keeps only the span not already covered by the previous one, so the
     resulting blocks tile the timeline without overlap.
     """
-    from dataclasses import replace
-    from ..vad.timeline import speech_bounds_ms
-    out = []
-    for r in sorted(slices, key=lambda s: s.start):
-        speech_start, speech_end = speech_bounds_ms(r)
-        r = replace(r, start=speech_start / 1000, end=speech_end / 1000)
-        if not out:
-            out.append(r)
-            continue
-        start = max(r.start, out[-1].end)
-        if start < r.end:
-            out.append(replace(r, start=start))
-    return out
+    ordered, _ = _collapse_overlapping_slices_with_index(slices)
+    return ordered
+
+
+def _assign_to_slice(start: float, end: float, ordered) -> Optional[int]:
+    """Assign a span to the collapsed slice with maximum temporal overlap.
+
+    Falls back to half-open start containment and then a ``_FRAG_EPS`` edge
+    tolerance for timestamp-drift edge cases with no positive overlap.
+    """
+    best_idx: Optional[int] = None
+    best_overlap = 0.0
+    for i, region in enumerate(ordered):
+        overlap = min(end, region.end) - max(start, region.start)
+        if overlap > best_overlap:
+            best_idx, best_overlap = i, overlap
+    if best_idx is not None:
+        return best_idx
+
+    for i, region in enumerate(ordered):
+        lower = region.start - (_FRAG_EPS if i == 0 else 0.0)
+        if lower <= start < region.end:
+            return i
+
+    nearest_idx: Optional[int] = None
+    nearest_dist = float("inf")
+    for i, region in enumerate(ordered):
+        if start < region.start:
+            dist = region.start - start
+        elif start >= region.end:
+            dist = start - region.end
+        else:
+            dist = 0.0
+        if dist < nearest_dist:
+            nearest_idx, nearest_dist = i, dist
+    if nearest_idx is not None and nearest_dist <= _FRAG_EPS:
+        return nearest_idx
+    return None
 
 
 def _partition_fragments_by_slice(fragments, slices):
@@ -492,35 +566,15 @@ def _partition_fragments_by_slice(fragments, slices):
     ASR extraction keeps overlapping source windows so boundary speech is seen
     by both requests.  After :func:`dedupe_overlaps` has reduced those duplicate
     observations to one fragment, sentence merging must consume that fragment
-    only once.  We therefore assign by fragment start on the collapsed,
-    half-open slice timeline.  A timestamp-drift fallback chooses the slice with
-    the largest temporal intersection, but still places the fragment in exactly
-    one bucket.
+    only once.  We assign by maximum temporal overlap on the collapsed,
+    non-overlapping slice timeline (falling back to start containment and edge
+    epsilon for drift cases) so padding bleed never steals a neighboring clip.
     """
     ordered = _collapse_overlapping_slices(slices)
     buckets = [[] for _ in ordered]
 
     for fragment in sorted(fragments, key=lambda s: (s.start, s.end)):
-        owner = None
-
-        # Prefer the half-open interval containing the fragment start.  The
-        # epsilon is only for a fragment just before the first slice; using it
-        # on every slice boundary would make ownership ambiguous again.
-        for i, region in enumerate(ordered):
-            lower = region.start - (_FRAG_EPS if i == 0 else 0.0)
-            if lower <= fragment.start < region.end:
-                owner = i
-                break
-
-        if owner is None:
-            best_overlap = 0.0
-            for i, region in enumerate(ordered):
-                overlap = min(fragment.end, region.end) - max(
-                    fragment.start, region.start
-                )
-                if overlap > best_overlap:
-                    owner, best_overlap = i, overlap
-
+        owner = _assign_to_slice(fragment.start, fragment.end, ordered)
         if owner is not None:
             buckets[owner].append(fragment)
 
@@ -533,29 +587,16 @@ def _group_sentences_into_slices(sentences, slices) -> list[VTTBlock]:
     Each ``optimize_asmr_segments`` slice becomes exactly one subtitle block:
     ``start_ms``/``end_ms`` come from the slice span (the slice timeline — ASR
     per-fragment timestamps are deliberately NOT used), and ``text`` is the
-    concatenation of every sentence whose start falls inside that slice.
-    Sentences are assigned by start time so a fragment is never counted twice;
-    slices with no recognized text are dropped.
+    concatenation of every sentence assigned to that slice.
+    Sentences are assigned by maximum temporal overlap so a fragment is never
+    counted twice; slices with no recognized text are dropped.
     """
     ordered = _collapse_overlapping_slices(slices)
     text_by_slice: list[list[str]] = [[] for _ in ordered]
     spans_by_slice: list[list[dict]] = [[] for _ in ordered]
 
-    def _assign(sent):
-        # Prefer the slice containing the sentence start; fall back to the
-        # slice with the largest temporal overlap (ASR time drift edge case).
-        for i, r in enumerate(ordered):
-            if r.start <= sent.start < r.end:
-                return i
-        best, best_overlap = None, 0.0
-        for i, r in enumerate(ordered):
-            overlap = min(sent.end, r.end) - max(sent.start, r.start)
-            if overlap > best_overlap:
-                best, best_overlap = i, overlap
-        return best
-
     for s in sentences:
-        idx = _assign(s)
+        idx = _assign_to_slice(s.start, s.end, ordered)
         if idx is not None:
             text_by_slice[idx].append(s.text)
             spans_by_slice[idx].append({

@@ -159,6 +159,69 @@ class TranscribeSlicesTest(unittest.TestCase):
         self.assertEqual([(r.start, r.end) for r in collapsed], [(0, 20), (20, 39), (39, 40)])
         self.assertEqual(slices[0].end, 20.4)
 
+    def test_whole_chunk_asr_with_small_gap_keeps_own_slice_and_bounds(self):
+        # Gap is 30ms (< 400ms padding). Untimestamped engines emit [0, chunk_dur].
+        # Each chunk must stay anchored to its own unpadded speech bounds.
+        from modules.vad import optimize_asmr_segments
+        slices = optimize_asmr_segments(
+            [SpeechRegion(47.74, 52.74), SpeechRegion(52.77, 77.77)],
+            target_max_sec=25.0, max_sec=25.0, max_merge_gap_sec=0.0, padding_sec=0.4,
+        )
+        chunks = [
+            _chunk(0, slices[0].start, slices[0].end, "c0.wav"),
+            _chunk(1, slices[1].start, slices[1].end, "c1.wav"),
+        ]
+        dur0 = slices[0].end - slices[0].start
+        dur1 = slices[1].end - slices[1].start
+        adapter = _FakeAdapter(by_path={
+            "c0.wav": ASRResult("最初の台詞", dur0, "ja", [ASRSegment("最初の台詞", 0.0, dur0)]),
+            "c1.wav": ASRResult("次の長い台詞", dur1, "ja", [ASRSegment("次の長い台詞", 0.0, dur1)]),
+        })
+        blocks = self._run(slices, chunks, adapter, {"api_key": "k"})
+        self.assertEqual(
+            [(b.start_ms, b.end_ms, b.text) for b in blocks],
+            [(47740, 52740, "最初の台詞"), (52770, 77770, "次の長い台詞")],
+        )
+
+    def test_whole_chunk_asr_with_zero_gap_keeps_both_slices(self):
+        from modules.vad import optimize_asmr_segments
+        slices = optimize_asmr_segments(
+            [SpeechRegion(2.74, 27.74), SpeechRegion(27.74, 47.74)],
+            target_max_sec=25.0, max_sec=25.0, max_merge_gap_sec=0.0, padding_sec=0.4,
+        )
+        chunks = [
+            _chunk(0, slices[0].start, slices[0].end, "c0.wav"),
+            _chunk(1, slices[1].start, slices[1].end, "c1.wav"),
+        ]
+        dur0 = slices[0].end - slices[0].start
+        dur1 = slices[1].end - slices[1].start
+        adapter = _FakeAdapter(by_path={
+            "c0.wav": ASRResult("前半", dur0, "ja", [ASRSegment("前半", 0.0, dur0)]),
+            "c1.wav": ASRResult("後半", dur1, "ja", [ASRSegment("後半", 0.0, dur1)]),
+        })
+        blocks = self._run(slices, chunks, adapter, {"api_key": "k"})
+        self.assertEqual(
+            [(b.start_ms, b.end_ms, b.text) for b in blocks],
+            [(2740, 27740, "前半"), (27740, 47740, "後半")],
+        )
+
+    def test_timestamped_padding_bleed_assigns_by_max_overlap(self):
+        from modules.asr.slice_engine import _group_sentences_into_slices
+        from modules.vad import optimize_asmr_segments
+        slices = optimize_asmr_segments(
+            [SpeechRegion(47.74, 52.74), SpeechRegion(52.77, 77.77)],
+            target_max_sec=25.0, max_sec=25.0, max_merge_gap_sec=0.0, padding_sec=0.4,
+        )
+        sentences = [
+            ASRSegment("語尾", 52.37, 52.70),      # 0.33s in slice 0, 0s in slice 1
+            ASRSegment("本命文", 52.47, 54.17),    # 0.27s in slice 0, 1.40s in slice 1
+        ]
+        blocks = _group_sentences_into_slices(sentences, slices)
+        self.assertEqual(
+            [(b.start_ms, b.end_ms, b.text) for b in blocks],
+            [(47740, 52740, "語尾"), (52770, 77770, "本命文")],
+        )
+
     def test_beta_uses_same_unpadded_asr_output(self):
         from dataclasses import replace
         from modules.vad.analysis import analyze_regions
