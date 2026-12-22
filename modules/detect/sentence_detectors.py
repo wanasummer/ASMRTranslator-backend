@@ -149,6 +149,61 @@ class MecabJapaneseTokenizer:
         return tuple(tokens)
 
 
+def _is_sentence_final_char_dot(text: str, index: int) -> bool:
+    if text[index] != ".":
+        return False
+    prev_ch = text[index - 1] if index > 0 else ""
+    next_ch = text[index + 1] if index + 1 < len(text) else ""
+    if prev_ch == "." or next_ch == ".":
+        return False
+    if (
+        prev_ch
+        and next_ch
+        and prev_ch.isascii()
+        and next_ch.isascii()
+        and (
+            (prev_ch.isdigit() and next_ch.isdigit())
+            or (prev_ch.isalpha() and next_ch.isalpha())
+        )
+    ):
+        return False
+    return True
+
+
+def _is_sentence_final_dot(tokens, idx: int) -> bool:
+    if idx < 0 or idx >= len(tokens) or tokens[idx].surface != ".":
+        return False
+    prev_tok = tokens[idx - 1] if idx > 0 else None
+    next_tok = tokens[idx + 1] if idx + 1 < len(tokens) else None
+    if (prev_tok is not None and "." in prev_tok.surface) or (
+        next_tok is not None and "." in next_tok.surface
+    ):
+        return False
+    prev_ch = prev_tok.surface[-1] if prev_tok and prev_tok.surface else ""
+    next_ch = next_tok.surface[0] if next_tok and next_tok.surface else ""
+    if (
+        prev_ch
+        and next_ch
+        and prev_ch.isascii()
+        and next_ch.isascii()
+        and (
+            (prev_ch.isdigit() and next_ch.isdigit())
+            or (prev_ch.isalpha() and next_ch.isalpha())
+        )
+    ):
+        return False
+    return True
+
+
+def _is_terminal_punctuation_token(tokens, idx: int) -> bool:
+    if idx < 0 or idx >= len(tokens):
+        return False
+    return (
+        any(char in _TERMINAL_PUNCTUATION for char in tokens[idx].surface)
+        or _is_sentence_final_dot(tokens, idx)
+    )
+
+
 class ConservativeJapaneseTokenizer:
     """Fallback that permits acoustic alignment without inventing morphology."""
 
@@ -158,16 +213,27 @@ class ConservativeJapaneseTokenizer:
 
     def tokenize(self, text: str) -> tuple[JapaneseToken, ...]:
         return tuple(
-            _make_token(char, index, unknown=char not in _TERMINAL_PUNCTUATION)
+            _make_token(
+                char,
+                index,
+                unknown=not (
+                    char in _TERMINAL_PUNCTUATION
+                    or _is_sentence_final_char_dot(text, index)
+                ),
+            )
             for index, char in enumerate(text)
         )
 
 
 def _last_content(tokens, end: int) -> JapaneseToken | None:
-    for token in reversed(tokens[:end]):
-        if not all(
-            char in _TERMINAL_PUNCTUATION | _SOFT_PUNCTUATION | _CLOSING_QUOTES
-            for char in token.surface
+    for idx in range(end - 1, -1, -1):
+        token = tokens[idx]
+        if not (
+            all(
+                char in _TERMINAL_PUNCTUATION | _SOFT_PUNCTUATION | _CLOSING_QUOTES
+                for char in token.surface
+            )
+            or _is_sentence_final_dot(tokens, idx)
         ):
             return token
     return None
@@ -246,11 +312,11 @@ def _boundary_evidence(tokens, end: int, parse_confidence: float):
     reasons: list[str] = []
     score = 0.12
 
-    if any(char in _TERMINAL_PUNCTUATION for char in surface):
+    if _is_terminal_punctuation_token(tokens, end - 1):
         score = 1.0
         reasons.append("terminal_punctuation")
-    elif surface in _CLOSING_QUOTES and end > 1 and any(
-        char in _TERMINAL_PUNCTUATION for char in tokens[end - 2].surface
+    elif surface in _CLOSING_QUOTES and end > 1 and _is_terminal_punctuation_token(
+        tokens, end - 2
     ):
         score = 0.96
         reasons.append("quoted_terminal")

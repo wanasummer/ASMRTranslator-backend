@@ -155,6 +155,37 @@ class JapaneseSentenceDetectorTests(unittest.TestCase):
         self.assertTrue(detection.tokens)
         self.assertLess(detection.parse_confidence, 0.2)
 
+    def test_ascii_period_is_terminal_only_when_standalone(self):
+        detection = analyze("こんにちは.はい.")
+        dot_boundaries = [
+            boundary for boundary in detection.boundaries
+            if detection.tokens[boundary.token_index - 1].surface == "."
+        ]
+        self.assertEqual(len(dot_boundaries), 2)
+        self.assertEqual(dot_boundaries[0].language_score, 1.0)
+        self.assertIn("terminal_punctuation", dot_boundaries[0].reasons)
+        self.assertEqual(dot_boundaries[1].language_score, 1.0)
+        self.assertIn("end_of_slice", dot_boundaries[1].reasons)
+
+        quoted = analyze("「こんにちは.」はい.")
+        close_idx = [t.surface for t in quoted.tokens].index("」")
+        self.assertIn("quoted_terminal", quoted.boundaries[close_idx].reasons)
+
+        for non_terminal in ("3.5秒です", "Dr.Smithが来た", "サンドイッチ...されちゃいましたね"):
+            with self.subTest(text=non_terminal):
+                parsed = analyze(non_terminal)
+                for boundary in parsed.boundaries[:-1]:
+                    if parsed.tokens[boundary.token_index - 1].surface == ".":
+                        self.assertNotIn("terminal_punctuation", boundary.reasons)
+                        self.assertLess(boundary.language_score, 1.0)
+
+        conservative = analyze("あ.い", conservative=True)
+        self.assertFalse(conservative.tokens[1].unknown)
+        self.assertIn("terminal_punctuation", conservative.boundaries[1].reasons)
+        decimal = analyze("3.5", conservative=True)
+        self.assertTrue(decimal.tokens[1].unknown)
+        self.assertNotIn("terminal_punctuation", decimal.boundaries[1].reasons)
+
 
 class JointVadAlignerTests(unittest.TestCase):
     def test_slow_nominal_question_does_not_pull_text_across_pause(self):
@@ -226,6 +257,47 @@ class JointVadAlignerTests(unittest.TestCase):
         self.assertEqual([block.text for block in result.blocks], [
             "今日はいい。", "明日も行く。",
         ])
+
+    def test_zero_gap_without_terminal_punctuation_does_not_split(self):
+        atoms = (region("a", 0, 1200), region("b", 1200, 2600))
+        result, _ = align("今日はとてもいい天気ですね", atoms)
+        self.assertEqual(len(result.blocks), 1)
+        self.assertEqual(result.blocks[0].text, "今日はとてもいい天気ですね")
+
+    def test_slice_69680_89860_ascii_period_and_zero_gap_regression(self):
+        atoms = tuple(region(f"atom-{i}", start, end) for i, (start, end) in enumerate([
+            (69680, 71630),
+            (71840, 73110),
+            (73110, 75430),
+            (75430, 76070),
+            (76070, 77370),
+            (77370, 78810),
+            (78810, 81710),
+            (82200, 85520),
+            (86060, 87050),
+            (87160, 88420),
+            (88420, 89840),
+        ]))
+        text = (
+            "子供みたいに無くれちゃって、それだったらレオが挨拶すればいいんじゃないの?"
+            "我,私が?なんでよ?"
+            "不該者的我,私がするのはイヤなんでしょう."
+            "だったらレオから皆さんにご挨拶スタート."
+            "え、えっと、私は川村レオ."
+        )
+        result, _ = align(text, atoms)
+        self.assertFalse(any(block.text.startswith(".") for block in result.blocks))
+        by_text = {block.text: (block.start_ms, block.end_ms) for block in result.blocks}
+        self.assertIn("だったらレオから皆さんにご挨拶スタート.", by_text)
+        self.assertEqual(by_text["だったらレオから皆さんにご挨拶スタート."], (82200, 85520))
+        self.assertIn("え、えっと、私は川村レオ.", by_text)
+        self.assertEqual(by_text["え、えっと、私は川村レオ."], (86060, 89840))
+        outer_block = next(
+            block for block in result.blocks
+            if "不該者的我,私がするのはイヤなんでしょう." in block.text
+        )
+        self.assertEqual(outer_block.end_ms, 81710)
+        self.assertIn(outer_block.start_ms, (77370, 78810))
 
     def test_every_atom_and_token_is_owned_once_without_mutation(self):
         atoms = (

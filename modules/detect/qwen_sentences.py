@@ -102,6 +102,29 @@ def _infer_sentence_type(curr_surface: str, inter_punct: str) -> str:
     return "statement"
 
 
+def _is_multi_dot_ellipsis(inter_punct: str) -> bool:
+    return "…" in inter_punct or ".." in inter_punct or "．．" in inter_punct
+
+
+def _is_standalone_period(inter_punct: str, curr_surface: str, next_surface: str) -> bool:
+    if ("." not in inter_punct and "．" not in inter_punct) or _is_multi_dot_ellipsis(inter_punct):
+        return False
+    prev_ch = curr_surface[-1] if curr_surface else ""
+    next_ch = next_surface[0] if next_surface else ""
+    if (
+        prev_ch
+        and next_ch
+        and prev_ch.isascii()
+        and next_ch.isascii()
+        and (
+            (prev_ch.isdigit() and next_ch.isdigit())
+            or (prev_ch.isalpha() and next_ch.isalpha())
+        )
+    ):
+        return False
+    return True
+
+
 def _continues_phrase(curr_surface: str, next_surface: str, remaining_text: str,
                       inter_punct: str) -> bool:
     """Recognize attached particles/auxiliaries even when Qwen splits their words.
@@ -109,7 +132,9 @@ def _continues_phrase(curr_surface: str, next_surface: str, remaining_text: str,
     ASMR pauses and ellipses can occur inside a predicate. They must not detach
     its suffix; explicit sentence-final punctuation still owns a real boundary.
     """
-    if any(ch in _HARD_TERMINAL_PUNCT for ch in inter_punct):
+    if any(ch in _HARD_TERMINAL_PUNCT for ch in inter_punct) or _is_standalone_period(
+        inter_punct, curr_surface, next_surface
+    ):
         return False
     return (
         curr_surface in _BINDING_PARTICLES
@@ -133,8 +158,11 @@ def _score_qwen_word_boundary(
     curr_binds = curr_surface in _BINDING_PARTICLES
     curr_vocalization = _is_pure_vocalization(curr_surface, config.vocalization_chars)
 
-    has_hard_punct = any(ch in _HARD_TERMINAL_PUNCT for ch in inter_punct)
-    has_ellipsis = any(ch in _ELLIPSIS_PUNCT for ch in inter_punct)
+    has_hard_punct = (
+        any(ch in _HARD_TERMINAL_PUNCT for ch in inter_punct)
+        or _is_standalone_period(inter_punct, curr_surface, next_surface)
+    )
+    has_ellipsis = _is_multi_dot_ellipsis(inter_punct)
     has_soft_punct = any(ch in _SOFT_PUNCT for ch in inter_punct)
 
     if has_hard_punct:

@@ -139,6 +139,7 @@ class QwenPipelineIsolationTests(unittest.TestCase):
         partitioner = QwenSentencePartitioner(QwenConfig())
         self.assertEqual(partitioner.partition(words, "お布団...の中です。")[0], [2])
         self.assertEqual(partitioner.partition(words, "お布団。の中です。")[0], [0, 2])
+        self.assertEqual(partitioner.partition(words, "お布団.の中です.")[0], [0, 2])
 
     def test_paused_complete_sentences_still_split(self):
         words = [{"text": "こんばんは", "start_ms": 0, "end_ms": 700},

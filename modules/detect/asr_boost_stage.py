@@ -68,7 +68,16 @@ class AsrBoostPlan:
 
 def _ends_with_sentence_punctuation(text: str) -> bool:
     stripped = text.rstrip("」』）)\"’” \t\n")
-    return bool(stripped) and stripped[-1] in "。！？!?"
+    if not stripped:
+        return False
+    if stripped[-1] in "。！？!?":
+        return True
+    if stripped[-1] == ".":
+        if len(stripped) == 1:
+            return False
+        prev_ch = stripped[-2]
+        return prev_ch != "." and not (prev_ch.isascii() and prev_ch.isalnum())
+    return False
 
 
 def _subdivide_span_by_punctuation(span: AsrBoostSpan) -> tuple[AsrBoostSpan, ...]:

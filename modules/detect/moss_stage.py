@@ -28,6 +28,27 @@ def _lexical(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKC", text) if c.isalnum())
 
 
+def _is_sentence_final_ascii_dot(text: str, position: int) -> bool:
+    if text[position] != ".":
+        return False
+    prev_ch = text[position - 1] if position > 0 else ""
+    next_ch = text[position + 1] if position + 1 < len(text) else ""
+    if prev_ch == "." or next_ch == ".":
+        return False
+    if (
+        prev_ch
+        and next_ch
+        and prev_ch.isascii()
+        and next_ch.isascii()
+        and (
+            (prev_ch.isdigit() and next_ch.isdigit())
+            or (prev_ch.isalpha() and next_ch.isalpha())
+        )
+    ):
+        return False
+    return True
+
+
 def native_sentences(text: str) -> tuple[str, ...]:
     """Preserve every character, closing quotes, and bracketed event tags."""
     ends, depth = [], 0
@@ -36,7 +57,7 @@ def native_sentences(text: str) -> tuple[str, ...]:
             depth += 1
         elif char == "]":
             depth = max(0, depth - 1)
-        if not depth and char in "。！？!?":
+        if not depth and (char in "。！？!?" or _is_sentence_final_ascii_dot(text, position)):
             end = position + 1
             while end < len(text) and text[end] in "。！？!?」』）)\"’” \t\n":
                 end += 1
