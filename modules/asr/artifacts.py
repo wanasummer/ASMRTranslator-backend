@@ -49,6 +49,77 @@ def serialize_subtitle_block(block) -> dict:
     return row
 
 
+def deserialize_subtitle_blocks(rows: list[dict]) -> list[VTTBlock]:
+    """Reconstruct VTTBlock objects with optional ASR parent-span lineage from serialized dicts."""
+    from types import SimpleNamespace
+
+    if not isinstance(rows, list):
+        raise ValueError("字幕块列表必须是 JSON 数组")
+    blocks: list[VTTBlock] = []
+    for pos, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise ValueError(f"字幕块 #{pos} 格式无效")
+        raw_start = row.get("start_ms")
+        raw_end = row.get("end_ms")
+        raw_text = row.get("text")
+        if (
+            isinstance(raw_start, bool)
+            or not isinstance(raw_start, (int, float))
+            or isinstance(raw_end, bool)
+            or not isinstance(raw_end, (int, float))
+            or not isinstance(raw_text, str)
+        ):
+            raise ValueError(f"字幕块 #{pos} 缺少有效时间戳或文本")
+        index_val = row.get("index", pos)
+        if isinstance(index_val, bool) or not isinstance(index_val, int):
+            index_val = pos
+        start_ms = max(0, int(round(raw_start)))
+        end_ms = max(start_ms, int(round(raw_end)))
+        speaker_raw = row.get("speaker")
+        speaker = str(speaker_raw) if speaker_raw is not None and str(speaker_raw) != "" else None
+        source_text = str(row.get("source_text") or "")
+        skip_tts = bool(row.get("skip_tts", False))
+        block = VTTBlock(
+            index=index_val,
+            start_ms=start_ms,
+            end_ms=end_ms,
+            text=raw_text,
+            speaker=speaker,
+            skip_tts=skip_tts,
+            source_text=source_text,
+        )
+        raw_slice = row.get("asr_slice")
+        if isinstance(raw_slice, dict):
+            value = dict(raw_slice)
+            value["region_ids"] = tuple(value.get("region_ids", ()))
+            block.asr_slice = AsrSlice(**value)
+        source_block_id = row.get("source_block_id")
+        if isinstance(source_block_id, str) and source_block_id:
+            source_start = row.get("source_start_ms")
+            source_end = row.get("source_end_ms")
+            resolved_source_start: int | None = None
+            resolved_source_end: int | None = None
+            if isinstance(source_start, (int, float)) and not isinstance(source_start, bool):
+                resolved_source_start = min(int(round(source_start)), start_ms)
+            if isinstance(source_end, (int, float)) and not isinstance(source_end, bool):
+                resolved_source_end = max(int(round(source_end)), end_ms)
+            block.aligned_sentence = SimpleNamespace(
+                id=f"{source_block_id}-sentence-{block.index}",
+                source_block_id=source_block_id,
+                start_ms=start_ms,
+                end_ms=end_ms,
+                text=source_text or raw_text,
+                source_region_ids=(source_block_id,),
+                method="reviewed-blocks",
+                confidence="high",
+                sentence_type="unknown",
+                source_start_ms=resolved_source_start,
+                source_end_ms=resolved_source_end,
+            )
+        blocks.append(block)
+    return blocks
+
+
 def write_asr_subtitles(output_dir: str, blocks, filename: str = "raw.vtt") -> str:
     """Persist ASR or detected blocks as an inspectable WebVTT document."""
     initialize_project(output_dir)

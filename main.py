@@ -119,6 +119,10 @@ Examples:
                         help="Disable stage result caching even if --cache-dir is provided")
     parser.add_argument("--artifacts-dir", default=None,
                         help="Optional directory for debug/audit JSON and subtitle snapshots")
+    parser.add_argument("--stop-after-subtitles", action="store_true",
+                        help="Stop after subtitle parsing/translation and emit blocks for manual review")
+    parser.add_argument("--resume-blocks-file", type=str, default=None,
+                        help="Path to a UTF-8 JSON file containing reviewed subtitle blocks to resume from TTS/export")
     parser.add_argument("--rate", default="+0%",
                         help="TTS speed adjustment: '+10%%' faster, '-10%%' slower (default: +0%%)")
     parser.add_argument("--speaker-rate", type=str, default=None,
@@ -358,12 +362,24 @@ def main():
         sys.exit(0)
 
     # Validate inputs. The subtitle (vtt) is optional — without it the ASR engine
-    # generates subtitles from the audio (requires --asr-kwargs).
+    # generates subtitles from the audio (requires --asr-kwargs), unless resuming from reviewed blocks.
     if not args.audio or not os.path.exists(args.audio):
         raise ConfigurationError(descriptor("CFG_AUDIO_MISSING"), detail=args.audio or "")
     if args.vtt and not os.path.exists(args.vtt):
         raise ConfigurationError(descriptor("CFG_SUBTITLE_MISSING"), detail=args.vtt)
-    if not args.vtt and not args.asr_kwargs:
+    resume_blocks = None
+    if args.resume_blocks_file:
+        if not os.path.isfile(args.resume_blocks_file):
+            raise ConfigurationError(descriptor("CFG_SUBTITLE_MISSING"), detail=args.resume_blocks_file)
+        try:
+            with open(args.resume_blocks_file, "r", encoding="utf-8") as handle:
+                loaded_blocks = json.load(handle)
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ConfigurationError(descriptor("CFG_SUBTITLE_MISSING"), detail=str(exc)) from exc
+        if not isinstance(loaded_blocks, list) or not all(isinstance(row, dict) for row in loaded_blocks):
+            raise ConfigurationError(descriptor("CFG_SUBTITLE_MISSING"), detail="resume blocks file must contain a JSON array of objects")
+        resume_blocks = loaded_blocks
+    if not args.vtt and not resume_blocks and not args.asr_kwargs:
         raise ConfigurationError(descriptor("CFG_ASR_KEY_MISSING"))
 
     # Resolve absolute paths
@@ -461,6 +477,8 @@ def main():
         vad_split_overlap_sec=args.vad_split_overlap_sec,
         cache_dir=None if args.no_cache else args.cache_dir,
         artifacts_dir=args.artifacts_dir,
+        stop_after_subtitles=args.stop_after_subtitles,
+        resume_blocks=resume_blocks,
     )
 
     print(f"\nDone! Mode={result.get('output_mode', 'tts-segments')} "

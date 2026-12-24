@@ -81,6 +81,8 @@ class PipelineConfig:
     uvr_endpoint: str = "http://127.0.0.1:8008"
     cache_dir: str | None = None
     artifacts_dir: str | None = None
+    stop_after_subtitles: bool = False
+    resume_blocks: tuple[dict[str, Any], ...] | None = None
 
 
 def _run_subtitles_only_export(
@@ -142,7 +144,8 @@ def run_pipeline_with_config(
     config: PipelineConfig,
 ) -> dict[str, Any]:
     """Orchestrate preprocessing, ASR/VTT, detection, LLM subtitles, audio dubbing, and export."""
-    proof = resolve_proofreading(
+    resuming = config.resume_blocks is not None
+    proof = None if resuming else resolve_proofreading(
         output_dir,
         vtt_path,
         config.asr_backend,
@@ -151,7 +154,7 @@ def run_pipeline_with_config(
         config.llm_kwargs,
         script_path=config.script_path,
     )
-    detect_enabled = detect_eligible(
+    detect_enabled = False if resuming else detect_eligible(
         config.detect_enabled,
         vtt_path,
         config.asr_backend,
@@ -176,7 +179,7 @@ def run_pipeline_with_config(
 
     s = 0
     step_times: list[tuple[str, float]] = []
-    total = 1 if config.tts.tts_backend == "subtitles-only" else 2
+    total = 1 if (config.tts.tts_backend == "subtitles-only" or config.stop_after_subtitles) else 2
 
     def ps(msg: str) -> None:
         nonlocal s
@@ -194,7 +197,7 @@ def run_pipeline_with_config(
             print(f"  Resources: {config.pool}")
             print("=" * 60)
 
-            ps("Preparing subtitles (VTT / ASR)...")
+            ps("Resuming reviewed subtitles..." if resuming else "Preparing subtitles (VTT / ASR)...")
             asr_output_language = None
             asr_preserve_timeline = False
             proofreading_warnings: list[str] = []
@@ -219,221 +222,252 @@ def run_pipeline_with_config(
             analysis_audio = _required_stage("AUDIO_DSP_FAILED", preparation.prepare, audio_path, Path(stage_artifacts_dir))
             if config.uvr_enabled and not vtt_path:
                 print_progress("prepare", "正在进行人声分离", 1, 1)
-            llm_calibration_cfg: LLMConfig | None = None
-            if config.llm_kwargs:
-                candidate_llm_cfg = LLMConfig(**config.llm_kwargs)
-                if is_configured(candidate_llm_cfg) and candidate_llm_cfg.translate_enabled:
-                    llm_calibration_cfg = candidate_llm_cfg
-            llm_calibration_active = llm_calibration_cfg is not None
-
-            asr_cache_key = None
-            if not vtt_path and os.path.isfile(audio_path):
-                vad_cache_cfg = {k: v for k, v in config.vad_cfg.items() if k != "worker_root"}
-                asr_cache_key = cache_key({
-                    "stage_contract_version": 10,
-                    "asr_calibration_llm": llm_calibration_active,
-                    "analysis_audio": analysis_audio.identity,
-                    "audio": file_digest(audio_path),
-                    "backend": config.asr_backend,
-                    "settings": public_settings(config.asr_kwargs),
-                    "detect": detect_cache_signature(detect_config) if detect_enabled else None,
-                    "vad": vad_cache_cfg,
-                })
-
-            cached_asr = (
-                asr_artifacts.load_cached_asr_with_meta(
-                    stage_artifacts_dir,
-                    config.asr_kwargs,
-                    asr_cache_key,
-                    cache_dir=cache_dir,
-                )
-                if not vtt_path
-                else None
-            )
-            if cached_asr is not None:
-                print_progress("asr", "正在恢复字幕缓存", 0, 1)
-                blocks, asr_output_language, cached_asr_path, cached_metadata = cached_asr
-                if asr_cache_key:
-                    asr_preserve_timeline = cached_metadata.get("preserve_source_timeline") is True
-                    detect_summary = cached_metadata.get("detect_summary")
-                    raw_coarse = cached_metadata.get("coarse_slices")
-                    if isinstance(raw_coarse, list):
-                        cached_coarse_slices = tuple(
-                            SpeechRegion(
-                                start=float(item["start"]),
-                                end=float(item["end"]),
-                                speech_start_ms=item.get("speech_start_ms"),
-                                speech_end_ms=item.get("speech_end_ms"),
-                            )
-                            for item in raw_coarse
-                            if isinstance(item, dict) and "start" in item and "end" in item
-                        )
-                print(f"       [cached-asr] 复用 {len(blocks)} 个字幕块: {cached_asr_path}")
-                print_progress("asr", "正在恢复字幕缓存", 1, 1)
-            elif vtt_path:
-                print_progress("parsing", "正在解析字幕", 0, 1)
-                if artifacts_dir:
-                    _required_stage("OUTPUT_WRITE_DENIED", save_subtitle_source, artifacts_dir, vtt_path)
-                blocks = parse_vtt(vtt_path)
-                if artifacts_dir:
-                    _required_stage("OUTPUT_WRITE_DENIED", save_imported_subtitles, artifacts_dir, blocks)
-                print(f"       Found {len(blocks)} subtitle blocks")
-                print_progress("parsing", "正在解析字幕", 1, 1)
-            else:
-                if detect_enabled:
-                    detect_stage = detect_mod.create_detect_stage(detect_config, analysis_audio.path)
-                asr_res = AsrStage().run(AsrStageInput(
-                    audio_path=analysis_audio.path,
-                    output_dir=stage_artifacts_dir,
-                    asr_backend=config.asr_backend,
-                    asr_kwargs=dict(config.asr_kwargs or {}),
-                    vad_cfg=config.vad_cfg,
-                    with_vad_lineage=bool(detect_enabled),
-                    max_concurrent=config.asr_max_concurrent,
-                    proofreading_enabled=bool(proof),
-                    proofreading_engines=proof.engines if proof else (),
-                    cache_dir=cache_dir,
-                    artifacts_dir=artifacts_dir,
-                ))
-                blocks = list(asr_res.blocks)
-                asr_output_language = asr_res.language
-                asr_preserve_timeline = asr_res.preserve_source_timeline
-                final_slices = asr_res.final_slices
-                primary_degraded = asr_res.primary_degraded
-                raw_ref_run = asr_res.raw_ref_run
-                proofreading_warnings.extend(asr_res.warnings)
-
-                if asr_output_language == "ja" and blocks:
-                    cal_caps = (
-                        create_capabilities(llm_calibration_cfg, cache_dir=cache_dir)
-                        if llm_calibration_cfg is not None
-                        else None
-                    )
-                    cal_res = AsrCalibrationStage(
-                        llm_detect=cal_caps.asr_detect if cal_caps else None,
-                        boundary_analyzer=cal_caps.asr_boundary if cal_caps else None,
-                        resolver=cal_caps.asr_resolve if cal_caps else None,
-                        summarizer=cal_caps.summary if cal_caps else None,
-                    ).run(AsrCalibrationInput(
-                        audio_path=analysis_audio.path,
-                        blocks=tuple(blocks),
-                        asr_backend=config.asr_backend,
-                        asr_kwargs=dict(config.asr_kwargs or {}),
-                        language=asr_output_language,
-                    ))
-                    blocks = list(cal_res.blocks)
-                    proofreading_warnings.extend(cal_res.warnings)
-                    if cal_res.stats.flagged > 0:
-                        st = cal_res.stats
-                        print(
-                            f"       [asr-calibrate] 检出 {st.flagged} 段异常："
-                            f"重试恢复 {st.recovered_retry2}，扩窗恢复 {st.recovered_retry3}，"
-                            f"LLM 裁决保留 {st.resolved_keep}，移除纯噪 {st.removed_noise}"
-                        )
-                    if artifacts_dir and cal_res.audit_records:
-                        try:
-                            write_calibration_audit(artifacts_dir, cal_res)
-                        except Exception as exc:
-                            print(f"       [warn] ASR 校准审计写入失败: {exc}")
-
-                if (
-                    asr_output_language == "ja"
-                    and detect_stage is not None
-                    and any(not getattr(b, "skip_tts", False) and (b.text or "").strip() for b in blocks)
-                ):
-                    try:
-                        print_progress("asr.detect", "正在优化断句与时间轴", 0, 1)
-                        detected = detect_stage.run(DetectStageInput(tuple(blocks)), stage_artifacts_dir)
-                        blocks = list(detected.blocks)
-                        detect_summary = detected.summary
-                        if artifacts_dir:
-                            asr_artifacts.write_asr_subtitles(artifacts_dir, blocks, "detected.vtt")
-                        print_progress("asr.detect", "正在优化断句与时间轴", 1, 1)
-                    except Exception as exc:
-                        if not proof:
-                            raise
-                        primary_degraded = True
-                        msg = f"句界检测异常，已回退使用粗切片时间轴: {exc}"
-                        print(f"       [detect-warn] {msg}")
-                        proofreading_warnings.append(msg)
-
-                if asr_output_language == "zh":
-                    if detect_enabled:
-                        print("       [detect] ASR 已直出中文，没有日语原文，跳过日语句界检测")
-                    print("       [asr] 海南鸡已直出中文，跳过总结和翻译")
-                elif asr_output_language != "ja":
-                    raise ValueError(f"ASR 返回了不支持的语言：{asr_output_language}")
-
-                if asr_cache_key and not primary_degraded:
-                    asr_preserve_timeline = asr_preserve_timeline or detect_stage is not None
-                    filename = "detected.vtt" if (asr_output_language == "ja" and detect_stage is not None) else "raw.vtt"
-                    asr_artifacts.save_cached_asr(
-                        stage_artifacts_dir,
-                        asr_cache_key,
-                        filename=filename,
-                        preserve_source_timeline=asr_preserve_timeline,
-                        detect_summary=detect_summary,
-                        coarse_slices=final_slices,
-                        blocks=blocks,
-                        cache_dir=cache_dir,
-                    )
-
-            ref_result = resolve_post_detect_references(
-                output_dir=stage_artifacts_dir,
-                audio_path=analysis_audio.path,
-                asr_backend=config.asr_backend,
-                blocks=blocks,
-                engines=proof.engines if proof else (),
-                max_concurrent=config.asr_max_concurrent,
-                raw_ref_run=raw_ref_run,
-                cached_coarse_slices=cached_coarse_slices,
-                warnings=proofreading_warnings,
-                cache_dir=cache_dir,
-                artifacts_dir=artifacts_dir,
-            )
-            reference_spans = tuple(
-                ReferenceSpan(s.backend, s.start_ms, s.end_ms, s.text)
-                for s in ref_result.coarse_spans
-            )
-            speakers = set(b.speaker for b in blocks if b.speaker)
-            if speakers:
-                print(f"       Detected speakers: {', '.join(speakers)}")
 
             enhance_stats = None
-            if config.llm_kwargs:
-                subtitle_result = subtitle_processing.create_subtitle_stage(
-                    dict(config.llm_kwargs),
-                    cache_dir,
-                    artifacts_dir=artifacts_dir,
-                ).run(
-                    SubtitleStageInput(
-                        tuple(blocks),
-                        source="subtitles" if vtt_path or asr_output_language == "zh" else "asr",
-                        preserve_source_timeline=detect_stage is not None or asr_preserve_timeline,
-                        transcripts=ref_result.transcripts,
-                        script_lines=proof.lines if proof else (),
-                        reference_spans=reference_spans,
-                        fail_open=bool(proof),
-                    )
-                )
-                blocks = list(subtitle_result.blocks)
-                enhance_stats = subtitle_result.stats
-                proofreading_warnings.extend(subtitle_result.warnings)
+            if resuming:
+                blocks = asr_artifacts.deserialize_subtitle_blocks(list(config.resume_blocks or ()))
+                speakers = set(b.speaker for b in blocks if b.speaker)
+                print(f"       [review-resume] 使用已核对的 {len(blocks)} 条字幕继续后续流程")
+                if not blocks:
+                    if config.tts.tts_backend == "subtitles-only":
+                        raise ExportError(descriptor("SUBTITLE_FINAL_EMPTY"))
+                    raise ValueError("没有可用于配音的字幕块（核对结果为空）。")
+            else:
+                llm_calibration_cfg: LLMConfig | None = None
+                if config.llm_kwargs:
+                    candidate_llm_cfg = LLMConfig(**config.llm_kwargs)
+                    if is_configured(candidate_llm_cfg) and candidate_llm_cfg.translate_enabled:
+                        llm_calibration_cfg = candidate_llm_cfg
+                llm_calibration_active = llm_calibration_cfg is not None
 
-            if not blocks:
-                if proof:
-                    try:
-                        fallback_dur_ms = max(1000, int(get_audio_duration(audio_path) * 1000))
-                    except Exception:
-                        fallback_dur_ms = 1000
-                    msg = "校对与翻译后没有可配音字幕，已生成原声占位继续完成流程"
-                    print(f"       [proofreading-warn] {msg}")
-                    proofreading_warnings.append(msg)
-                    blocks = [VTTBlock(0, 0, fallback_dur_ms, "", skip_tts=True, source_text="")]
-                elif config.tts.tts_backend == "subtitles-only":
-                    raise ExportError(descriptor("SUBTITLE_FINAL_EMPTY"))
+                asr_cache_key = None
+                if not vtt_path and os.path.isfile(audio_path):
+                    vad_cache_cfg = {k: v for k, v in config.vad_cfg.items() if k != "worker_root"}
+                    asr_cache_key = cache_key({
+                        "stage_contract_version": 10,
+                        "asr_calibration_llm": llm_calibration_active,
+                        "analysis_audio": analysis_audio.identity,
+                        "audio": file_digest(audio_path),
+                        "backend": config.asr_backend,
+                        "settings": public_settings(config.asr_kwargs),
+                        "detect": detect_cache_signature(detect_config) if detect_enabled else None,
+                        "vad": vad_cache_cfg,
+                    })
+
+                cached_asr = (
+                    asr_artifacts.load_cached_asr_with_meta(
+                        stage_artifacts_dir,
+                        config.asr_kwargs,
+                        asr_cache_key,
+                        cache_dir=cache_dir,
+                    )
+                    if not vtt_path
+                    else None
+                )
+                if cached_asr is not None:
+                    print_progress("asr", "正在恢复字幕缓存", 0, 1)
+                    blocks, asr_output_language, cached_asr_path, cached_metadata = cached_asr
+                    if asr_cache_key:
+                        asr_preserve_timeline = cached_metadata.get("preserve_source_timeline") is True
+                        detect_summary = cached_metadata.get("detect_summary")
+                        raw_coarse = cached_metadata.get("coarse_slices")
+                        if isinstance(raw_coarse, list):
+                            cached_coarse_slices = tuple(
+                                SpeechRegion(
+                                    start=float(item["start"]),
+                                    end=float(item["end"]),
+                                    speech_start_ms=item.get("speech_start_ms"),
+                                    speech_end_ms=item.get("speech_end_ms"),
+                                )
+                                for item in raw_coarse
+                                if isinstance(item, dict) and "start" in item and "end" in item
+                            )
+                    print(f"       [cached-asr] 复用 {len(blocks)} 个字幕块: {cached_asr_path}")
+                    print_progress("asr", "正在恢复字幕缓存", 1, 1)
+                elif vtt_path:
+                    print_progress("parsing", "正在解析字幕", 0, 1)
+                    if artifacts_dir:
+                        _required_stage("OUTPUT_WRITE_DENIED", save_subtitle_source, artifacts_dir, vtt_path)
+                    blocks = parse_vtt(vtt_path)
+                    if artifacts_dir:
+                        _required_stage("OUTPUT_WRITE_DENIED", save_imported_subtitles, artifacts_dir, blocks)
+                    print(f"       Found {len(blocks)} subtitle blocks")
+                    print_progress("parsing", "正在解析字幕", 1, 1)
                 else:
-                    raise ValueError("没有可用于配音的字幕块（字幕为空，或全部片段已按翻译 Prompt 决策删除/未能翻译）。")
+                    if detect_enabled:
+                        detect_stage = detect_mod.create_detect_stage(detect_config, analysis_audio.path)
+                    asr_res = AsrStage().run(AsrStageInput(
+                        audio_path=analysis_audio.path,
+                        output_dir=stage_artifacts_dir,
+                        asr_backend=config.asr_backend,
+                        asr_kwargs=dict(config.asr_kwargs or {}),
+                        vad_cfg=config.vad_cfg,
+                        with_vad_lineage=bool(detect_enabled),
+                        max_concurrent=config.asr_max_concurrent,
+                        proofreading_enabled=bool(proof),
+                        proofreading_engines=proof.engines if proof else (),
+                        cache_dir=cache_dir,
+                        artifacts_dir=artifacts_dir,
+                    ))
+                    blocks = list(asr_res.blocks)
+                    asr_output_language = asr_res.language
+                    asr_preserve_timeline = asr_res.preserve_source_timeline
+                    final_slices = asr_res.final_slices
+                    primary_degraded = asr_res.primary_degraded
+                    raw_ref_run = asr_res.raw_ref_run
+                    proofreading_warnings.extend(asr_res.warnings)
+
+                    if asr_output_language == "ja" and blocks:
+                        cal_caps = (
+                            create_capabilities(llm_calibration_cfg, cache_dir=cache_dir)
+                            if llm_calibration_cfg is not None
+                            else None
+                        )
+                        cal_res = AsrCalibrationStage(
+                            llm_detect=cal_caps.asr_detect if cal_caps else None,
+                            boundary_analyzer=cal_caps.asr_boundary if cal_caps else None,
+                            resolver=cal_caps.asr_resolve if cal_caps else None,
+                            summarizer=cal_caps.summary if cal_caps else None,
+                        ).run(AsrCalibrationInput(
+                            audio_path=analysis_audio.path,
+                            blocks=tuple(blocks),
+                            asr_backend=config.asr_backend,
+                            asr_kwargs=dict(config.asr_kwargs or {}),
+                            language=asr_output_language,
+                        ))
+                        blocks = list(cal_res.blocks)
+                        proofreading_warnings.extend(cal_res.warnings)
+                        if cal_res.stats.flagged > 0:
+                            st = cal_res.stats
+                            print(
+                                f"       [asr-calibrate] 检出 {st.flagged} 段异常："
+                                f"重试恢复 {st.recovered_retry2}，扩窗恢复 {st.recovered_retry3}，"
+                                f"LLM 裁决保留 {st.resolved_keep}，移除纯噪 {st.removed_noise}"
+                            )
+                        if artifacts_dir and cal_res.audit_records:
+                            try:
+                                write_calibration_audit(artifacts_dir, cal_res)
+                            except Exception as exc:
+                                print(f"       [warn] ASR 校准审计写入失败: {exc}")
+
+                    if (
+                        asr_output_language == "ja"
+                        and detect_stage is not None
+                        and any(not getattr(b, "skip_tts", False) and (b.text or "").strip() for b in blocks)
+                    ):
+                        try:
+                            print_progress("asr.detect", "正在优化断句与时间轴", 0, 1)
+                            detected = detect_stage.run(DetectStageInput(tuple(blocks)), stage_artifacts_dir)
+                            blocks = list(detected.blocks)
+                            detect_summary = detected.summary
+                            if artifacts_dir:
+                                asr_artifacts.write_asr_subtitles(artifacts_dir, blocks, "detected.vtt")
+                            print_progress("asr.detect", "正在优化断句与时间轴", 1, 1)
+                        except Exception as exc:
+                            if not proof:
+                                raise
+                            primary_degraded = True
+                            msg = f"句界检测异常，已回退使用粗切片时间轴: {exc}"
+                            print(f"       [detect-warn] {msg}")
+                            proofreading_warnings.append(msg)
+
+                    if asr_output_language == "zh":
+                        if detect_enabled:
+                            print("       [detect] ASR 已直出中文，没有日语原文，跳过日语句界检测")
+                        print("       [asr] 海南鸡已直出中文，跳过总结和翻译")
+                    elif asr_output_language != "ja":
+                        raise ValueError(f"ASR 返回了不支持的语言：{asr_output_language}")
+
+                    if asr_cache_key and not primary_degraded:
+                        asr_preserve_timeline = asr_preserve_timeline or detect_stage is not None
+                        filename = "detected.vtt" if (asr_output_language == "ja" and detect_stage is not None) else "raw.vtt"
+                        asr_artifacts.save_cached_asr(
+                            stage_artifacts_dir,
+                            asr_cache_key,
+                            filename=filename,
+                            preserve_source_timeline=asr_preserve_timeline,
+                            detect_summary=detect_summary,
+                            coarse_slices=final_slices,
+                            blocks=blocks,
+                            cache_dir=cache_dir,
+                        )
+
+                ref_result = resolve_post_detect_references(
+                    output_dir=stage_artifacts_dir,
+                    audio_path=analysis_audio.path,
+                    asr_backend=config.asr_backend,
+                    blocks=blocks,
+                    engines=proof.engines if proof else (),
+                    max_concurrent=config.asr_max_concurrent,
+                    raw_ref_run=raw_ref_run,
+                    cached_coarse_slices=cached_coarse_slices,
+                    warnings=proofreading_warnings,
+                    cache_dir=cache_dir,
+                    artifacts_dir=artifacts_dir,
+                )
+                reference_spans = tuple(
+                    ReferenceSpan(s.backend, s.start_ms, s.end_ms, s.text)
+                    for s in ref_result.coarse_spans
+                )
+                speakers = set(b.speaker for b in blocks if b.speaker)
+                if speakers:
+                    print(f"       Detected speakers: {', '.join(speakers)}")
+
+                if config.llm_kwargs:
+                    subtitle_result = subtitle_processing.create_subtitle_stage(
+                        dict(config.llm_kwargs),
+                        cache_dir,
+                        artifacts_dir=artifacts_dir,
+                    ).run(
+                        SubtitleStageInput(
+                            tuple(blocks),
+                            source="subtitles" if vtt_path or asr_output_language == "zh" else "asr",
+                            preserve_source_timeline=detect_stage is not None or asr_preserve_timeline,
+                            transcripts=ref_result.transcripts,
+                            script_lines=proof.lines if proof else (),
+                            reference_spans=reference_spans,
+                            fail_open=bool(proof),
+                        )
+                    )
+                    blocks = list(subtitle_result.blocks)
+                    enhance_stats = subtitle_result.stats
+                    proofreading_warnings.extend(subtitle_result.warnings)
+
+                if not blocks:
+                    if proof:
+                        try:
+                            fallback_dur_ms = max(1000, int(get_audio_duration(audio_path) * 1000))
+                        except Exception:
+                            fallback_dur_ms = 1000
+                        msg = "校对与翻译后没有可配音字幕，已生成原声占位继续完成流程"
+                        print(f"       [proofreading-warn] {msg}")
+                        proofreading_warnings.append(msg)
+                        blocks = [VTTBlock(0, 0, fallback_dur_ms, "", skip_tts=True, source_text="")]
+                    elif config.tts.tts_backend == "subtitles-only":
+                        raise ExportError(descriptor("SUBTITLE_FINAL_EMPTY"))
+                    else:
+                        raise ValueError("没有可用于配音的字幕块（字幕为空，或全部片段已按翻译 Prompt 决策删除/未能翻译）。")
+
+                if config.stop_after_subtitles:
+                    serialized_blocks = [asr_artifacts.serialize_subtitle_block(b) for b in blocks]
+                    print_progress("review", "字幕翻译完成，等待手动核对", 1, 1)
+                    elapsed = time.time() - start_time
+                    if proofreading_warnings:
+                        print(f"       [proofreading-summary] 任务已完成，共记录 {len(proofreading_warnings)} 条降级/告警提示：")
+                        for w in proofreading_warnings:
+                            print(f"         - {w}")
+                    print(f"  Subtitle review checkpoint ready! Blocks: {len(serialized_blocks)}\n  Time: {elapsed:.1f} seconds")
+                    return {
+                        "output_mode": "awaiting-review",
+                        "num_segments": 0,
+                        "speakers": list(speakers),
+                        "elapsed_seconds": elapsed,
+                        "blocks": serialized_blocks,
+                        "segments": [],
+                        "detect_summary": detect_summary,
+                        "vad_realignment_summary": detect_summary,
+                        "warnings": list(proofreading_warnings),
+                    }
 
             if config.tts.tts_backend == "subtitles-only":
                 return _run_subtitles_only_export(
@@ -619,6 +653,8 @@ def run_pipeline(
     script_path: str | None = None,
     cache_dir: str | None = None,
     artifacts_dir: str | None = None,
+    stop_after_subtitles: bool = False,
+    resume_blocks: list[dict[str, Any]] | None = None,
 ) -> dict:
     """Build ``PipelineConfig`` and invoke ``run_pipeline_with_config``."""
     if not 0 < vad_threshold < 1:
@@ -685,5 +721,7 @@ def run_pipeline(
             uvr_endpoint=uvr_endpoint,
             cache_dir=cache_dir,
             artifacts_dir=artifacts_dir,
+            stop_after_subtitles=stop_after_subtitles,
+            resume_blocks=tuple(resume_blocks) if resume_blocks is not None else None,
         ),
     )
