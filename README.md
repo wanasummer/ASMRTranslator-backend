@@ -22,7 +22,7 @@
 
 ---
 
-本仓库是 **ASMRTranslator** 的独立 Python 后端（当前版本 **1.6.3**），专注于 AI/NLP/TTS 能力：
+本仓库是 **ASMRTranslator** 的独立 Python 后端（当前版本 **1.7.0**），专注于 AI/NLP/TTS 能力：
 
 - 可选 **UVR 人声分离预处理**（独立分析轨，不改写原始主音频）
 - **VAD 人声检测**（内置原生 `fsmn-vad` 与可插拔 `asmr-vad`）
