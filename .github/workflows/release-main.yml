@@ -1,0 +1,158 @@
+name: Release dev tag to main
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag on dev (strict vX.Y.Z)"
+        required: true
+        type: string
+      dry_run:
+        description: "Validate release plan and run tests without pushing to main"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release-main:
+    name: Validate, squash, and merge dev tag into main
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_PUSH_TOKEN || github.token }}
+          persist-credentials: true
+
+      - name: Resolve release target and fetch refs
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          $tag = if ($env:EVENT_NAME -eq "workflow_dispatch") {
+            $env:INPUT_TAG.Trim()
+          } else {
+            $env:REF_NAME.Trim()
+          }
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            throw "Release tag must not be empty."
+          }
+
+          $dryRun = if ($env:EVENT_NAME -eq "workflow_dispatch" -and $env:INPUT_DRY_RUN -eq "true") {
+            "true"
+          } else {
+            "false"
+          }
+
+          "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
+          "DRY_RUN=$dryRun" >> $env:GITHUB_ENV
+
+          git fetch origin main dev --tags --prune
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          git checkout --detach "refs/tags/$tag"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Set up uv and Python 3.11
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          python-version: "3.11"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Validate release plan (fail fast)
+        shell: pwsh
+        run: |
+          uv run --no-project --python 3.11 python scripts/release_to_main.py --tag $env:RELEASE_TAG --dry-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Sync dependencies and run backend unit tests
+        shell: pwsh
+        run: |
+          uv sync --all-groups --frozen
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          uv run python -m unittest discover -s tests -p "test_*.py"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Squash release into main and record merge commit
+        shell: pwsh
+        run: |
+          $resultPath = Join-Path $env:RUNNER_TEMP "release-result.json"
+          $notesPath = Join-Path $env:RUNNER_TEMP "release-notes.md"
+
+          $modeArg = if ($env:DRY_RUN -eq "true") { "--dry-run" } else { "--push" }
+          uv run --no-project --python 3.11 python scripts/release_to_main.py `
+            --tag $env:RELEASE_TAG `
+            $modeArg `
+            --author-name "github-actions[bot]" `
+            --author-email "41898282+github-actions[bot]@users.noreply.github.com" `
+            --json-out $resultPath `
+            --notes-out $notesPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $result = Get-Content -LiteralPath $resultPath -Raw -Encoding utf8 | ConvertFrom-Json
+          "RELEASE_STATUS=$($result.status)" >> $env:GITHUB_ENV
+          "RELEASE_RESULT_PATH=$resultPath" >> $env:GITHUB_ENV
+          "RELEASE_NOTES_PATH=$notesPath" >> $env:GITHUB_ENV
+
+      - name: Publish GitHub Release
+        if: env.DRY_RUN != 'true' && (env.RELEASE_STATUS == 'released' || env.RELEASE_STATUS == 'already_merged')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PUSH_TOKEN || github.token }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $title = "ASMRTranslator Backend $tag"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release edit $tag `
+              --title $title `
+              --notes-file $env:RELEASE_NOTES_PATH `
+              --latest
+          } else {
+            gh release create $tag `
+              --title $title `
+              --notes-file $env:RELEASE_NOTES_PATH `
+              --latest
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Write job summary
+        if: always() && env.RELEASE_RESULT_PATH != ''
+        shell: pwsh
+        run: |
+          $result = Get-Content -LiteralPath $env:RELEASE_RESULT_PATH -Raw -Encoding utf8 | ConvertFrom-Json
+          $notes = Get-Content -LiteralPath $env:RELEASE_NOTES_PATH -Raw -Encoding utf8
+
+          "### Backend release summary" >> $env:GITHUB_STEP_SUMMARY
+          "- **Status**: ``$($result.status)``" >> $env:GITHUB_STEP_SUMMARY
+          "- **Tag**: ``$($result.tag)``" >> $env:GITHUB_STEP_SUMMARY
+          "- **Commits squashed**: ``$($result.commit_count)``" >> $env:GITHUB_STEP_SUMMARY
+          if ($result.squash_sha) {
+            "- **Squash commit**: ``$($result.squash_sha)``" >> $env:GITHUB_STEP_SUMMARY
+          }
+          if ($result.merge_sha) {
+            "- **Merge commit**: ``$($result.merge_sha)``" >> $env:GITHUB_STEP_SUMMARY
+          }
+          "" >> $env:GITHUB_STEP_SUMMARY
+          $notes >> $env:GITHUB_STEP_SUMMARY
