@@ -17,10 +17,17 @@ import httpx
 
 from ..network import NetworkPolicy, async_client
 
-from ..audio_splitter import get_ffmpeg_path
+from ..ffmpeg import get_ffmpeg_path
 from ..error import TTSError
 from ..io import open_write
 from .base import TTSAdapter
+from .provider import (
+    AvailabilityResult,
+    TTSProviderSpec,
+    bearer_headers,
+    config_text,
+    raise_for_probe_status,
+)
 
 
 class FishAudioTTSAdapter(TTSAdapter):
@@ -83,6 +90,10 @@ class FishAudioTTSAdapter(TTSAdapter):
     @property
     def name(self) -> str:
         return "fish-audio"
+
+    def prepare_text(self, text: str) -> str:
+        """Preserve inline Fish Audio bracket emotion tags during synthesis."""
+        return text
 
     async def synthesize(
         self,
@@ -440,3 +451,57 @@ class FishAudioTTSAdapter(TTSAdapter):
     def get_available_voices(self) -> list:
         """Fish Audio voices are account-specific and loaded through get_voices()."""
         return []
+
+
+DEFAULT_VOICE_MAP: dict[str, str] = {
+    "default": "default",
+    "遥": "default",
+    "瑠衣": "default",
+    "female": "default",
+    "male": "default",
+}
+
+
+def evaluate_availability(config, _plugins) -> AvailabilityResult:
+    """Report whether Fish Audio API credentials are configured."""
+    if config_text(config, "fish_api_key"):
+        return True, "config", []
+    return False, "none", ["Fish Audio API Key 未配置"]
+
+
+async def check_connection_config(config, *, client_ctx=async_client, **_ignored) -> None:
+    """Probe the Fish Audio TTS account or configured reference model."""
+    probe_only = bool(config.get("probe_only", False))
+    api_key = config_text(config, "fish_api_key")
+    reference_id = config_text(config, "fish_reference_id")
+    if not api_key or (not probe_only and not reference_id):
+        raise TTSError("Fish Audio API Key 或音色未配置")
+    async with client_ctx(client_factory=httpx.AsyncClient, timeout=180.0) as client:
+        if probe_only:
+            response = await client.get(
+                "https://api.fish.audio/model",
+                headers=bearer_headers(api_key),
+                params={"self": "true", "page_size": 1, "page_number": 1},
+            )
+        else:
+            response = await client.get(
+                f"https://api.fish.audio/model/{reference_id}",
+                headers=bearer_headers(api_key),
+            )
+    raise_for_probe_status(response, "Fish Audio TTS")
+
+
+TTS_PROVIDER_SPEC = TTSProviderSpec(
+    id="fish-audio",
+    label="Fish Audio",
+    kind="online",
+    adapter_cls=FishAudioTTSAdapter,
+    requires_verification=True,
+    supports_voice_catalog=True,
+    default_voice_map=DEFAULT_VOICE_MAP,
+    concurrency_cap=6,
+    model_config_key="fish_model",
+    prepare_text_for_adapter=FishAudioTTSAdapter.prepare_text,
+    evaluate_availability=evaluate_availability,
+    check_connection=check_connection_config,
+)

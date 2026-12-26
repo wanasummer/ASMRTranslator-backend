@@ -105,9 +105,6 @@ function main() {
   removeDirectory(OUTPUT_DIR);
   fs.mkdirSync(OUTPUT_DIR, { recursive: true });
   fs.mkdirSync(RESOURCE_DIR, { recursive: true });
-  const logDefaults = path.join(OUTPUT_DIR, "_log_upload_defaults.json");
-  run("uv", ["run", "--frozen", "python", "scripts/prepare_log_defaults.py",
-    "--output", logDefaults]);
 
   const nuitkaArgs = [
     "run",
@@ -146,9 +143,7 @@ function main() {
     // executables, so force them into the onefile payload as data files.
     `--include-data-files=${path.join(UNIDIC_DIR, "char.bin")}=unidic_lite/dicdir/char.bin`,
     `--include-data-files=${path.join(UNIDIC_DIR, "matrix.bin")}=unidic_lite/dicdir/matrix.bin`,
-    `--include-data-files=${path.join(ROOT, "modules", "storage_schema.sql")}=modules/storage_schema.sql`,
     `--include-data-files=${GGUF}=modules/vad/model/fsmn-vad.gguf`,
-    `--include-data-files=${logDefaults}=modules/_log_upload_defaults.json`,
     `--user-package-configuration-file=${PACKAGE_CONFIG}`,
     `--report=${path.join(OUTPUT_DIR, "compilation-report.xml")}`,
   ];

@@ -1,4 +1,4 @@
-from modules.storage import address, read_text
+from modules.storage import read_text
 """LLM extension boundaries, persistence and immutable subtitle handoff."""
 import asyncio
 import ast
@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 from modules.error import LLMError
 from modules.llm import LLMConfig, LLMRuntime
+from modules.llm.contracts import SegmentDecision
 from modules.llm.factory import CAPABILITIES, create_capabilities, create_capability
 from modules.llm.capabilities.capSummary import SummaryCapability
 from modules.subtitle_processing import SubtitleStageInput
@@ -22,7 +23,15 @@ class LLMArchitectureTests(unittest.TestCase):
     def test_capabilities_share_injected_runtime_and_registry_is_extensible(self):
         runtime = LLMRuntime(LLMConfig())
         capabilities = create_capabilities(LLMConfig(), runtime=runtime)
-        for capability in (capabilities.summary, capabilities.translation, capabilities.polish):
+        for capability in (
+            capabilities.summary,
+            capabilities.translation,
+            capabilities.polish,
+            capabilities.segment_optimize,
+            capabilities.asr_detect,
+            capabilities.asr_boundary,
+            capabilities.asr_resolve,
+        ):
             self.assertIs(capability.runtime, runtime)
         with patch.dict(CAPABILITIES, {'custom': SummaryCapability}):
             self.assertIsInstance(create_capability('custom', runtime, LLMConfig()), SummaryCapability)
@@ -42,7 +51,9 @@ class LLMArchitectureTests(unittest.TestCase):
         config = LLMConfig(provider='openai', api_key='secret', model='test')
         capabilities = create_capabilities(config)
         capabilities.summary.summarize = AsyncMock(return_value='摘要')
-        capabilities.polish.polish = AsyncMock(return_value={7: '新文本'})
+        capabilities.segment_optimize.process = AsyncMock(
+            return_value={7: SegmentDecision(7, 'keep', ('新文本',))}
+        )
         original = VTTBlock(7, 123, 987, '旧文本', speaker='A', source_text='日语')
         result = asyncio.run(LLMSubtitleStage(config, capabilities).run_async(SubtitleStageInput((original,))))
         self.assertEqual(original.text, '旧文本')
@@ -56,12 +67,11 @@ class LLMArchitectureTests(unittest.TestCase):
         config = LLMConfig(provider='openai', api_key=secret, model='test', max_retries=0)
         response = FakeResponse(200, {'unrecognized': '原始响应 ' + secret})
         with tempfile.TemporaryDirectory() as directory:
-            runtime = LLMRuntime(config, directory)
+            runtime = LLMRuntime(config, directory, artifacts_dir=directory)
             with patch('modules.llm.runtime.httpx', FakeHttpx([response])):
                 with self.assertRaises(LLMError):
                     asyncio.run(runtime.complete('提示词', '原文'))
-            store = address(Path(directory) / 'storage').store
-            files = [Path(directory) / key for key in store.keys('', 'llm_results/requests/')]
+            files = sorted((Path(directory) / 'llm_results' / 'requests').glob('*.json'))
             self.assertEqual(len(files), 2)
             for path in files:
                 text = read_text(path)
@@ -70,14 +80,17 @@ class LLMArchitectureTests(unittest.TestCase):
             raw = next(path for path in files if path.name.endswith('.response.json'))
             self.assertIn('原始响应', read_text(raw))
 
-    def test_translation_cache_includes_summary_context(self):
+    def test_segment_optimize_request_key_includes_summary_context(self):
         with tempfile.TemporaryDirectory() as directory:
-            capability = create_capabilities(LLMConfig(), directory).translation
-            capability._translate_split_once = AsyncMock(return_value={7: ['译文']})
+            client = create_capabilities(LLMConfig(), directory)
             blocks = [VTTBlock(7, 0, 1000, '原文')]
-            for summary in ['场景A', '场景A', '场景B']:
-                self.assertEqual(asyncio.run(capability.translate(blocks, summary)), {7: ['译文']})
-            self.assertEqual(capability._translate_split_once.await_count, 2)
+            with patch.object(client.runtime, '_post_uncached', new=AsyncMock(
+                return_value='{"action":"keep","sentences":["译文"]}'
+            )) as post:
+                asyncio.run(client.segment_optimize.process(blocks, '场景A', source='asr'))
+                asyncio.run(client.segment_optimize.process(blocks, '场景A', source='asr'))
+                asyncio.run(client.segment_optimize.process(blocks, '场景B', source='asr'))
+            self.assertEqual(post.await_count, 2)
 
     def test_llm_package_does_not_import_downstream_domains(self):
         directory = Path(__file__).resolve().parents[1] / 'modules' / 'llm'
@@ -91,7 +104,8 @@ class LLMArchitectureTests(unittest.TestCase):
                         self.assertFalse(forbidden.intersection(alias.name.split('.')), str(path))
 
     def test_invalid_configuration_is_rejected_at_boundary(self):
-        for settings in ({'batch_size': 0}, {'timeout': -1}, {'max_tokens': 0}, {'max_retries': -1}):
+        for settings in ({'batch_size': 0}, {'timeout': -1}, {'max_tokens': 0}, {'max_retries': -1},
+                         {'max_concurrent': 0}, {'translation_prompt': 123}):
             with self.subTest(settings=settings), self.assertRaises(ValueError):
                 LLMConfig(**settings)
 

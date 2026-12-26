@@ -20,11 +20,18 @@ import httpx
 
 from ..network import NetworkPolicy, async_client
 
-from ..audio_splitter import get_ffmpeg_path
+from ..ffmpeg import get_ffmpeg_path
 from ..error import TTSError
 from ..io import open_write
 from .base import TTSAdapter
 from .models import VoiceInfo
+from .provider import (
+    AvailabilityResult,
+    TTSProviderSpec,
+    bearer_headers,
+    config_text,
+    raise_for_probe_status,
+)
 
 
 class MimoTTSAdapter(TTSAdapter):
@@ -285,3 +292,46 @@ class MimoTTSAdapter(TTSAdapter):
             )
             for vid, desc in self._KNOWN_VOICES.items()
         ]
+
+
+DEFAULT_VOICE_MAP: dict[str, str] = {
+    "default": "mimo_default",
+    "遥": "茉莉",
+    "瑠衣": "冰糖",
+    "female": "冰糖",
+    "male": "Milo",
+}
+
+
+def evaluate_availability(config, _plugins) -> AvailabilityResult:
+    """Report whether MiMo TTS API key is configured."""
+    if config_text(config, "mimo_api_key"):
+        return True, "config", []
+    return False, "none", ["MiMo TTS API Key 未配置"]
+
+
+async def check_connection_config(config, *, client_ctx=async_client, **_ignored) -> None:
+    """Probe the MiMo TTS endpoint using configured API credentials."""
+    api_key = config_text(config, "mimo_api_key")
+    if not api_key:
+        raise TTSError("MiMo TTS API Key 未配置")
+    async with client_ctx(client_factory=httpx.AsyncClient, timeout=120.0) as client:
+        response = await client.get(
+            "https://api.xiaomimimo.com/v1/models",
+            headers={"api-key": api_key, **bearer_headers(api_key)},
+        )
+    raise_for_probe_status(response, "MiMo TTS")
+
+
+TTS_PROVIDER_SPEC = TTSProviderSpec(
+    id="mimo-tts",
+    label="MiMo TTS",
+    kind="online",
+    adapter_cls=MimoTTSAdapter,
+    requires_verification=True,
+    supports_voice_catalog=True,
+    default_voice_map=DEFAULT_VOICE_MAP,
+    concurrency_cap=6,
+    evaluate_availability=evaluate_availability,
+    check_connection=check_connection_config,
+)

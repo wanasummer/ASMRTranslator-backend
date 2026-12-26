@@ -1,7 +1,7 @@
 """Stable ports for reusable text generation and domain-specific capabilities."""
 
 from dataclasses import dataclass, field
-from typing import Literal, Protocol, Sequence
+from typing import Callable, Literal, Protocol, Sequence
 from ..task_cache import ResultCache
 
 
@@ -32,6 +32,52 @@ class RestructurePlan:
     rejected: tuple[str, ...] = field(default=())
 
 
+@dataclass(frozen=True)
+class ReferenceSpan:
+    """Coarse reference ASR span overlapping one or more subtitle rows."""
+    backend: str
+    start_ms: int
+    end_ms: int
+    text: str
+
+
+@dataclass(frozen=True)
+class SegmentDecision:
+    """Decision for one source segment: keep, delete, or merge adjacent rows."""
+    index: int
+    action: Literal["keep", "delete", "merge"]
+    sentences: tuple[str, ...] = ()
+    reason: str = ""
+    script_line: str = ""
+    merged_indices: tuple[int, ...] = ()
+    degraded: bool = False
+
+
+@dataclass(frozen=True)
+class Proofreading:
+    transcripts: dict[int, dict[str, str]]
+    lines: tuple[str, ...]
+    reference_spans: tuple[ReferenceSpan, ...] = ()
+    allow_merge: bool = True
+    fail_open: bool = True
+
+
+@dataclass(frozen=True)
+class AsrBoundaryDecision:
+    """Diagnosis for whether retry #3 should expand the ASR clip window."""
+    expand_left: bool
+    expand_right: bool
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class AsrResolveDecision:
+    """Final arbiter decision after 3 failed Japanese ASR attempts."""
+    action: Literal["keep", "delete"]
+    text: str = ""
+    reason: str = ""
+
+
 class TextGenerator(Protocol):
     cache: ResultCache | None
     def request_key(self, system: str, user: str, max_tokens: int | None) -> str: ...
@@ -43,18 +89,56 @@ class Summary(Protocol):
 
 
 class Translation(Protocol):
-    async def translate(self, blocks: Sequence[TextRow], summary: str) -> dict[int, list[str]]: ...
     async def optimize_from_japanese(self, block: TextRow, japanese: str) -> str: ...
 
 
 class Polish(Protocol):
-    async def polish(self, blocks: Sequence[TextRow], summary: str) -> dict[int, str]: ...
     async def optimize_chinese_text(self, block: TextRow, chinese: str) -> str: ...
     async def optimize_japanese_text(self, block: TextRow, japanese: str) -> str: ...
 
 
 class Restructure(Protocol):
     async def plan(self, rows: Sequence[TimedSourceRow], summary: str, instruction: str) -> RestructurePlan: ...
+
+
+class SegmentOptimize(Protocol):
+    async def process(
+        self,
+        blocks: Sequence[TextRow],
+        summary: str,
+        *,
+        source: Literal["asr", "subtitles"] = "asr",
+        user_prompt: str = "",
+        allow_split: bool = True,
+        proof: Proofreading | None = None,
+        on_progress: Callable[[int, int], None] | None = None,
+    ) -> dict[int, SegmentDecision]: ...
+
+
+class AsrDetect(Protocol):
+    async def detect_chinese(self, rows: Sequence[TextRow]) -> set[int]: ...
+
+
+class AsrBoundary(Protocol):
+    async def diagnose(
+        self,
+        current_attempts: Sequence[str],
+        prev_texts: Sequence[str],
+        next_texts: Sequence[str],
+        *,
+        start_ms: int,
+        end_ms: int,
+    ) -> AsrBoundaryDecision: ...
+
+
+class AsrResolve(Protocol):
+    async def resolve(
+        self,
+        attempts: Sequence[str],
+        summary: str,
+        prev_texts: Sequence[str],
+        next_texts: Sequence[str],
+    ) -> AsrResolveDecision: ...
 
 
 class Provider(Protocol):

@@ -42,6 +42,12 @@ def get_available_asr_backends() -> list[str]:
     return list(_registry.keys())
 
 
+def get_asr_adapter_class(backend: str) -> type[ASRAdapter] | None:
+    """Return the registered ASR adapter class for `backend`, if any."""
+    _ensure_registry()
+    return _registry.get(backend)
+
+
 def create_asr(backend: str = "fish-asr", **kwargs) -> ASRAdapter:
     """Create an ASR adapter instance.
 

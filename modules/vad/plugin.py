@@ -15,7 +15,9 @@ class ASMRPluginVAD(VADEngine):
     def __init__(self, config: dict[str, Any], *, client=None,
                  policy: ASMRVadPolicy = DEFAULT_ASMR_VAD_POLICY):
         self.config = self.configure(config, policy=policy)
-        self.client = client if client is not None else LocalVADClient()
+        self.client = client if client is not None else LocalVADClient(
+            worker_root=self.config.get("worker_root")
+        )
 
     @staticmethod
     def configure(config: dict[str, Any], *,

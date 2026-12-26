@@ -19,7 +19,6 @@
 
 | 依赖 | 当前锁定版本 | 许可与来源 |
 | --- | --- | --- |
-| Mutagen | 1.48.1 | GPL-2.0-or-later；[上游](https://github.com/quodlibet/mutagen)，[许可文本](LICENSES/GPL-2.0.txt) |
 | pykakasi | 2.3.0 | GPL-3.0-or-later；[上游](https://codeberg.org/miurahr/pykakasi)，[许可文本](LICENSES/GPL-3.0.txt) |
 | unidic-lite | 1.0.8 | 包装代码 [MIT](LICENSES/unidic-lite-MIT.txt)；字典提供 [BSD 条款](LICENSES/UniDic-BSD-3-Clause.txt)，另见安装包的字典许可文件 |
 | mecab-python3 | 1.0.12 | [安装包 COPYING](LICENSES/mecab-python3-COPYING.txt) 提供 GPL/LGPL/BSD 选择；同时附上 [MeCab BSD 条款](LICENSES/MeCab-BSD.txt) |
@@ -27,7 +26,7 @@
 ## 分发边界
 
 - PolyForm Noncommercial 仅说明本项目原创代码的授权，不为第三方组件增加非商业限制，也不能据此将完整依赖组合或安装包宣称为统一采用本项目许可证。
-- 当前依赖包含 Mutagen、pykakasi 等 GPL 组件。GPL 所覆盖的组合作品不能附加禁止商业使用的限制；若组合分发构成 GPL 所要求的衍生或组合作品，应先解决与本项目非商业许可证的兼容性，不能仅靠保留声明满足要求。
+- 音频混音、DSP 与 ID3 元数据读写已迁出至桌面端 Rust 运行时，`mutagen`（GPL-2.0）与 `pydub` 已从本后端依赖中移除。但当前依赖仍包含 `pykakasi` 等 GPL 组件；GPL 所覆盖的组合作品不能附加禁止商业使用的限制，若组合分发构成衍生或组合作品，应先解决与本项目非商业许可证的兼容性，不能仅靠保留声明满足要求。
 - 再分发 FFmpeg 等 GPL 组件时，应满足其适用的源码提供、版权与许可通知等条件。仅增加本文件不代表二进制分发义务已经全部履行。参考 [FFmpeg 官方许可说明](https://ffmpeg.org/legal.html) 和 [Gyan 构建来源](https://www.gyan.dev/ffmpeg/builds/)。
 - 分发打包后的 Python 依赖时，也需保留实际包含组件的许可、版权和适用的源码材料。
 - 模型和原生 DLL 的精确来源、构建依赖及来源未记录的资源，应在公开发布前补齐核验；本文件不为无法核验的资源新增授权。

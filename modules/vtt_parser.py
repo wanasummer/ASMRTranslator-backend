@@ -31,12 +31,10 @@ class VTTBlock:
     speaker: Optional[str] = None
     speaker_confidence: Optional[float] = None
     # Interjection marker: when True the translation TTS is skipped and the
-    # original audio is kept for this span (set by the pipeline's
-    # mark_interjection_skips before splitting).
+    # original audio is kept for this span (set by LLM segment decisions).
     skip_tts: bool = False
     asr_slice: AsrSlice | None = None
     source_text: str = ""
-    cleaned_source_text: str = ""
     aligned_sentence: AlignmentMetadata | None = None
     translation_available: bool = False
     asr_boost_spans: tuple = field(default=(), compare=False)
@@ -47,10 +45,8 @@ class VTTBlock:
     # compatibility — the new pink-segment geometry carries the coverage instead.
     voice_start_ms: Optional[int] = None
     voice_end_ms: Optional[int] = None
-    # Pink-segment geometry (set by modules.pink_segments.attach_pink_geometry
-    # before the audio slicer runs): the continuous slice [pink_start, pink_end]
-    # this block belongs to, the TTS trigger offset within it, and the max TTS
-    # duration allowed before bleeding into the next slice. None until attached.
+    # Pink-segment geometry (computed by the Rust dubbing renderer when mixing
+    # audio; optional metadata retained for compatibility).
     pink_start_ms: Optional[int] = None
     pink_end_ms: Optional[int] = None
     tts_delay_ms: Optional[int] = None

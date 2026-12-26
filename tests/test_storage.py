@@ -1,68 +1,77 @@
-"""Project persistence contracts: one database, scoped data, short atomic writes."""
+"""Pure filesystem storage contracts: atomic UTF-8 writes, symlink rejection, zero SQLite."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import shutil
-import sqlite3
 import tempfile
 import unittest
 
-from modules.storage import (address, initialize_project, save_json, read_json,
-                             save_text, read_text, DatabaseLog, read_log, StorageError)
-from modules.task_cache import SqliteResultCache
+from modules.storage import (
+    StorageError,
+    contains,
+    delete_document,
+    document_digest,
+    initialize_project,
+    move_document,
+    read_bytes,
+    read_json,
+    read_text,
+    save_bytes,
+    save_json,
+    save_text,
+)
 
 
-class ProjectStorageTests(unittest.TestCase):
-    def test_assets_stages_and_unicode_share_one_database_without_sidecars(self):
+class StorageTests(unittest.TestCase):
+    def test_atomic_roundtrip_unicode_and_zero_sqlite(self):
+        with tempfile.TemporaryDirectory(prefix="storage + 中文 ") as directory:
+            root = Path(directory) / "work"
+            resolved = initialize_project(root)
+            self.assertTrue(resolved.is_dir())
+
+            json_path = save_json(root / "detect_output/alignment.json", {"text": "声優：こんにちは😀", "id": 1})
+            txt_path = save_text(root / "字幕 + 最终.vtt", "WEBVTT\n你好")
+            bin_path = save_bytes(root / "blob.bin", b"\x00\x01\x02")
+
+            self.assertEqual(read_json(json_path), {"text": "声優：こんにちは😀", "id": 1})
+            self.assertEqual(read_text(txt_path), "WEBVTT\n你好")
+            self.assertEqual(read_bytes(bin_path), b"\x00\x01\x02")
+            self.assertTrue(contains(json_path))
+            self.assertEqual(len(document_digest(bin_path)), 64)
+            self.assertFalse(any(p.name.endswith(".sqlite3") for p in root.rglob("*")))
+
+    def test_parallel_writes_and_move_and_delete(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / 'generated'
-            for asset in ('first', 'second'):
-                work = root / 'assets' / asset
-                initialize_project(work)
-                reference = save_json(work / 'detect_output/alignment.json', {'text': '声優：こんにちは😀', 'id': asset})
-                self.assertEqual(read_json(reference)['id'], asset)
-                cache = SqliteResultCache(str(work), 'asr')
-                cache.save('same-key', asset)
-                with DatabaseLog(work / 'attempt.log') as stream:
-                    stream.write(asset + '\n')
-                    self.assertEqual(read_log(stream.name), asset + '\n')
-            self.assertEqual(SqliteResultCache(str(root/'assets/first'), 'asr').load('same-key'), 'first')
-            self.assertEqual(SqliteResultCache(str(root/'assets/second'), 'asr').load('same-key'), 'second')
-            self.assertEqual([path.relative_to(root).as_posix() for path in root.rglob('*') if path.is_file()], ['project.sqlite3'])
+            root = Path(directory)
+            initialize_project(root)
 
-    def test_parallel_workers_commit_isolated_units_and_rollback_failed_updates(self):
-        with tempfile.TemporaryDirectory() as directory:
-            initialize_project(directory)
-            def write(index):
-                return save_json(Path(directory) / f'unit-{index}', {'index': index})
+            def write(index: int) -> str:
+                return save_json(root / f"unit-{index}.json", {"index": index})
+
             with ThreadPoolExecutor(max_workers=8) as pool:
-                references = list(pool.map(write, range(32)))
-            self.assertEqual([read_json(ref)['index'] for ref in references], list(range(32)))
-            target = address(references[0])
-            with target.store.connect() as connection:
-                connection.execute("CREATE TRIGGER reject_update BEFORE UPDATE ON documents BEGIN SELECT RAISE(ABORT,'full'); END")
-            with self.assertRaises(StorageError):
-                save_json(references[0], {'index': -1})
-            self.assertEqual(read_json(references[0]), {'index': 0})
+                paths = list(pool.map(write, range(32)))
 
-    def test_scope_and_document_names_roundtrip_spaces_plus_and_unicode(self):
-        with tempfile.TemporaryDirectory(prefix='storage + 中文 ') as directory:
-            work = Path(directory) / 'generated/assets/音轨 + 一'
-            initialize_project(work)
-            reference = save_text(work/'字幕 + 最终.vtt', 'WEBVTT\n你好')
-            self.assertEqual(read_text(reference), 'WEBVTT\n你好')
+            self.assertEqual([read_json(p)["index"] for p in paths], list(range(32)))
+            dest = root / "moved/unit-0.json"
+            move_document(paths[0], dest)
+            self.assertFalse(contains(paths[0]))
+            self.assertEqual(read_json(dest), {"index": 0})
+            delete_document(dest)
+            self.assertFalse(contains(dest))
 
-    def test_unsupported_schema_is_rejected(self):
+    def test_moved_directory_retains_content(self):
         with tempfile.TemporaryDirectory() as directory:
-            store = initialize_project(directory)
-            with store.connect() as connection:
-                connection.execute('UPDATE schema_info SET version=999')
-            with self.assertRaises(StorageError):
-                store.get('', 'anything')
-
-    def test_moved_database_retains_scope_content_without_original_paths(self):
-        with tempfile.TemporaryDirectory() as directory:
-            before = Path(directory)/'before/generated/assets/track'
+            before = Path(directory) / "before"
             initialize_project(before)
-            save_json(before/'arrangement/draft.json', {'text':'保留编辑'})
-            shutil.move(str(Path(directory)/'before'), str(Path(directory)/'after'))
-            self.assertEqual(read_json(Path(directory)/'after/generated/assets/track/arrangement/draft.json'), {'text':'保留编辑'})
+            save_json(before / "draft.json", {"text": "保留编辑"})
+            shutil.move(str(before), str(Path(directory) / "after"))
+            self.assertEqual(read_json(Path(directory) / "after/draft.json"), {"text": "保留编辑"})
+
+    def test_missing_file_raises_and_move_clears_destination(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "dest.json"
+            save_json(target, {"ok": True})
+            move_document(root / "nonexistent.json", target)
+            self.assertFalse(contains(target))
+            with self.assertRaises(FileNotFoundError):
+                read_bytes(target)

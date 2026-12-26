@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock, mock_open, patch
 
 from modules.asr.common_asr_adapter import CommonASRAdapter
 from modules.asr.qwen_asr_adapter import FunASRAdapter
-from modules.asr_engine import SentenceSegment, _group_sentences_into_slices
+from modules.asr.slice_engine import SentenceSegment, _group_sentences_into_slices
 from modules.detect import (
     AsrBoostConfig,
     AsrBoostDetectStage,
@@ -334,6 +334,15 @@ class AsrBoostDetectTests(unittest.TestCase):
         self.assertIsNone(create_detect_stage(disabled_qwen, "missing.wav").asr_boost)
         self.assertNotEqual(detect_cache_signature(joint_cfg), detect_cache_signature(disabled_joint))
         self.assertNotEqual(detect_cache_signature(qwen_cfg), detect_cache_signature(disabled_qwen))
+
+    def test_ends_with_sentence_punctuation_handles_standalone_ascii_period(self):
+        from modules.detect.asr_boost_stage import _ends_with_sentence_punctuation
+
+        self.assertTrue(_ends_with_sentence_punctuation("スタート."))
+        self.assertTrue(_ends_with_sentence_punctuation("こんにちは。」"))
+        self.assertFalse(_ends_with_sentence_punctuation("えっと..."))
+        self.assertFalse(_ends_with_sentence_punctuation("Dr."))
+        self.assertFalse(_ends_with_sentence_punctuation("3."))
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ from typing import Optional
 import httpx
 from ..error import LLMError
 from ..network import NetworkPolicy, async_client
-from ..task_cache import SqliteResultCache, cache_key, public_settings
+from ..task_cache import cache_key, create_result_cache, public_settings
 from .config import LLMConfig, LLMConnectionConfig
 from .providers import create_provider
 from .artifacts import RequestArtifactWriter
@@ -16,14 +16,14 @@ from .contracts import Provider
 
 class LLMRuntime:
     def __init__(self, cfg: LLMConnectionConfig, cache_dir: str | None = None, *, provider: Provider | None = None,
-                 client_factory=None, cache=None, sleep=None):
+                 client_factory=None, cache=None, sleep=None, artifacts_dir: str | None = None):
         self.cfg = cfg.connection() if isinstance(cfg, LLMConfig) else replace(cfg)
         self.provider = provider or create_provider(self.cfg)
         self.client_factory = client_factory
         self.sleep = sleep
         self._network_policy = NetworkPolicy()
-        self.cache = cache if cache is not None else (SqliteResultCache(cache_dir, "llm_results") if cache_dir else None)
-        self.artifacts = RequestArtifactWriter(cache_dir, secret=cfg.api_key)
+        self.cache = cache if cache is not None else create_result_cache(cache_dir, "llm_results")
+        self.artifacts = RequestArtifactWriter(artifacts_dir, secret=cfg.api_key)
 
     @staticmethod
     def _gemini_retry_delay(response, attempt: int) -> float:

@@ -13,7 +13,7 @@ def identify_regions(regions, threshold_ms=1500):
                  for s, e in sorted(rows))
 
 
-def analyze_regions(raw_regions, config):
+def analyze_regions(raw_regions, config, *, cut_finder=None):
     initial = identify_regions(raw_regions, config.get("max_end_silence_time", 1500))
     previous = -1
     for r in initial:
@@ -23,8 +23,9 @@ def analyze_regions(raw_regions, config):
     keys = ("min_sec", "target_min_sec", "target_max_sec", "max_sec",
             "max_merge_gap_sec", "split_window_sec", "split_overlap_sec", "padding_sec",
             "audio_duration_sec")
+    extra = {"cut_finder": cut_finder} if cut_finder is not None else {}
     extractions, lineage = optimize_asmr_segments_with_lineage(
-        raw_regions, **{k: config[k] for k in keys if k in config})
+        raw_regions, **{k: config[k] for k in keys if k in config}, **extra)
     slices, owned = [], []
     previous_end = 0
     for extraction, (window, ordinals, forced) in zip(extractions, lineage):

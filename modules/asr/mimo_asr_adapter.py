@@ -14,6 +14,7 @@ from .base import ASRAdapter
 from .cloud_audio import audio_data_url, wav_duration
 from .models import ASRResult, ASRSegment
 from .no_speech import response_has_no_speech
+from .provider import ASRProviderSpec, AvailabilityResult, config_text, raise_for_probe_status
 
 
 class MimoASRAdapter(ASRAdapter):
@@ -78,3 +79,35 @@ class MimoASRAdapter(ASRAdapter):
         duration = wav_duration(audio_path)
         segments = [ASRSegment(text=text, start=0.0, end=duration)] if text and timestamps else []
         return ASRResult(text=text, duration=duration, language_code=language or "ja", segments=segments)
+
+
+def evaluate_availability(config, plugins) -> AvailabilityResult:
+    """Report whether MiMo ASR credentials are configured."""
+    if config_text(config, "mimo_asr_api_key"):
+        return True, "config", []
+    return False, "none", ["MiMo ASR API Key 未配置"]
+
+
+async def check_connection_config(config, *, client_ctx=async_client) -> None:
+    """Probe the MiMo ASR model listing endpoint."""
+    api_key = config_text(config, "mimo_asr_api_key")
+    if not api_key:
+        raise ASRError("MiMo ASR API Key 未配置")
+    async with client_ctx(client_factory=httpx.AsyncClient, timeout=120.0) as client:
+        response = await client.get(
+            "https://api.xiaomimimo.com/v1/models",
+            headers={"api-key": api_key},
+        )
+    raise_for_probe_status(response, "MiMo ASR")
+
+
+ASR_PROVIDER_SPEC = ASRProviderSpec(
+    id="mimo-asr",
+    label="小米 MiMo ASR",
+    kind="online",
+    adapter_cls=MimoASRAdapter,
+    requires_verification=True,
+    supports_asr_boost=False,
+    evaluate_availability=evaluate_availability,
+    check_connection=check_connection_config,
+)

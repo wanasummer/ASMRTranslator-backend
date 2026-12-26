@@ -83,7 +83,9 @@ def _sample_result(segments=None):
 
 class FishAdapterTest(unittest.TestCase):
     def test_is_configured(self):
-        self.assertFalse(FishAudioASRAdapter().is_configured())
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("FISH_API_KEY", None)
+            self.assertFalse(FishAudioASRAdapter().is_configured())
         self.assertTrue(FishAudioASRAdapter(api_key="k").is_configured())
 
     def test_timeout_property(self):

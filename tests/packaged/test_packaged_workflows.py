@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import json
-import re
-import wave
-from mutagen import id3
+from pathlib import Path
 
-from modules.storage import contains, read_text
+from modules.storage import contains
 from .harness import PackagedSidecarTestCase, RecordedRequest
 
 
@@ -20,18 +18,18 @@ class PackagedWorkflowTests(PackagedSidecarTestCase):
 
     def test_preflight_protocol_and_custom_stub_route_extensibility(self) -> None:
         config = {
-            "llmProvider": "openai",
-            "llmBaseUrl": f"{self.stub.base_url}/v1",
-            "llmApiKey": "cleanroom-llm-key",
-            "llmModel": "gpt-4o-mini",
-            "asrEngine": "common-asr",
-            "asrBaseUrl": f"{self.stub.base_url}/asr",
-            "asrPort": self.stub.port,
-            "ttsBackend": "common-tts",
-            "commonTtsManifest": self.common_tts_manifest(),
-            "commonTtsBaseUrl": f"{self.stub.base_url}/tts",
-            "commonTtsApiKey": "cleanroom-tts-key",
-            "commonTtsParameters": {},
+            "llm_provider": "openai",
+            "llm_base_url": f"{self.stub.base_url}/v1",
+            "llm_api_key": "cleanroom-llm-key",
+            "llm_model": "gpt-4o-mini",
+            "asr_engine": "common-asr",
+            "asr_base_url": f"{self.stub.base_url}/asr",
+            "asr_port": self.stub.port,
+            "tts_backend": "common-tts",
+            "common_tts_manifest": self.common_tts_manifest(),
+            "common_tts_base_url": f"{self.stub.base_url}/tts",
+            "common_tts_api_key": "cleanroom-tts-key",
+            "common_tts_parameters": {},
         }
         for service in ("llm", "asr", "tts"):
             res = self.run_sidecar(
@@ -55,21 +53,21 @@ class PackagedWorkflowTests(PackagedSidecarTestCase):
         payload = json.loads(res.stdout.strip())
         self.assertFalse(payload.get("success"))
 
-    def test_subtitle_phantom_stretch_arrangement_and_high_quality_export(self) -> None:
+    def test_subtitle_tts_segments_and_stateless_sidecar_protocols(self) -> None:
         fixture = self.create_user_project()
         out_dir = fixture.project_dir / "generated" / "assets" / "01導入_A"
 
-        # 1. Main pipeline with UTF-16 LRC + Phantom mode + follow_original timeline render
+        # 1. Main pipeline produces v2 tts-segments handoff (audio mixdown/HQ/ID3 live in Rust)
         #    Run with inject_env=False so PATH only has System32 and ASMR_FFMPEG_DIR is unset.
+        cache_dir = self.temp_root / "pipeline_cache"
         res = self.run_sidecar(
             [
                 str(fixture.source_mp3),
                 str(fixture.source_lrc),
                 "--output",
                 str(out_dir),
-                "--phantom-mode",
-                "--sync-mode",
-                "follow_original",
+                "--cache-dir",
+                str(cache_dir),
                 "--llm-kwargs",
                 json.dumps(self.llm_kwargs(), ensure_ascii=False),
                 "--tts-backend",
@@ -81,72 +79,79 @@ class PackagedWorkflowTests(PackagedSidecarTestCase):
         )
         result = self.extract_pipeline_result(res.stdout)
         self.assertTrue(result.get("success"))
-        self.assertRegex(res.stdout, r"\[arrangement\] 片段 0:.*语速 (?!1\.00×)\d+\.\d+×")
+        self.assertEqual(result.get("contractVersion"), 2)
+        self.assertEqual(result.get("outputMode"), "tts-segments")
 
-        mp3_path = out_dir / "output.mp3"
-        wav_path = out_dir / "output.wav"
-        db_path = fixture.project_dir / "generated" / "project.sqlite3"
-        self.assertTrue(mp3_path.is_file() and mp3_path.stat().st_size > 1000)
-        self.assertTrue(wav_path.is_file() and wav_path.stat().st_size > 1000)
-        self.assertTrue(db_path.is_file())
+        # Zero SQLite created by the standalone Python sidecar.
+        self.assertFalse((fixture.project_dir / "generated" / "project.sqlite3").exists())
+        self.assertGreater(len(result.get("blocks") or []), 0)
+        self.assertFalse((out_dir / "output.mp3").exists())
+        self.assertFalse((out_dir / "output.wav").exists())
+        self.assertTrue(cache_dir.is_dir())
 
-        # Deep artifact check: ID3 tags & cover picture preserved on exported MP3
-        exported_tags = id3.ID3(mp3_path)
-        self.assertEqual(exported_tags["TIT2"].text, ["01導入"])
-        self.assertEqual(exported_tags["TPE1"].text, ["テスト声優一", "テスト声優二"])
-        self.assertEqual(len(exported_tags.getall("APIC")), 1)
+        segments = result.get("segments") or []
+        self.assertGreater(len(segments), 0)
+        for seg in segments:
+            if not seg.get("skipTts"):
+                tts_file = seg.get("ttsFile")
+                self.assertTrue(tts_file and Path(tts_file).is_file(), f"Missing TTS file: {seg}")
 
-        # Deep artifact check: WAV preserves source 44.1kHz stereo and SQLite has final.vtt
-        with wave.open(str(wav_path), "rb") as wf:
-            self.assertEqual(wf.getnchannels(), 2)
-            self.assertEqual(wf.getframerate(), 44100)
-            self.assertGreater(wf.getnframes(), 44100)
-        self.assertTrue(contains(out_dir / "llm_subtitles/final.vtt"))
-        self.assertIn("WEBVTT", read_text(out_dir / "llm_subtitles/final.vtt"))
-
-        # 2. Studio Arrangement Editor (--arrangement-editor load -> edit -> save -> --arrangement-run)
-        load_res = self.run_sidecar(
-            ["--arrangement-editor"],
-            stdin={"workDir": str(out_dir), "action": "load"},
-            inject_env=True,
-        )
-        loaded = json.loads(load_res.stdout.strip())
-        self.assertTrue(loaded.get("success"))
-        state = loaded["state"]
-        state["segments"][0]["interval"] = {"start": 200, "end": 700}
-
-        save_res = self.run_sidecar(
-            ["--arrangement-editor"],
-            stdin={"workDir": str(out_dir), "action": "save", "state": state},
-            inject_env=True,
-        )
-        saved = json.loads(save_res.stdout.strip())
-        self.assertTrue(saved.get("success"))
-
-        run_res = self.run_sidecar(
-            ["--arrangement-run"],
+        # 2. Stateless Atomic Sidecar Protocols (--synthesize-segment & --subtitle-llm)
+        seg_res = self.run_sidecar(
+            ["--synthesize-segment"],
             stdin={
-                "workDir": str(out_dir),
-                "audioPath": str(fixture.source_mp3),
-                "state": saved["state"],
-                "config": {"ttsBackend": "common-tts"},
+                "text": "单独重生成的测试台词",
+                "speaker": "遥",
+                "ttsBackend": "common-tts",
+                "rate": "+0%",
+                "pitch": "+0Hz",
                 "ttsKwargs": self.common_tts_kwargs(),
+                "outputDir": str(out_dir / "arrangement" / "audio"),
+                "referenceContext": {"workDir": str(out_dir), "index": 0},
             },
-            inject_env=False,
+            inject_env=True,
         )
-        arrange_result = self.extract_pipeline_result(run_res.stdout)
-        self.assertTrue(arrange_result.get("success"))
+        seg_payload = json.loads(seg_res.stdout.strip())
+        self.assertTrue(seg_payload.get("success"), seg_payload)
+        synthesized_path = out_dir / "arrangement" / "audio"
+        self.assertTrue(seg_payload.get("path", "").startswith(str(synthesized_path)))
 
-        # 3. High-Quality Export (--export-high-quality)
-        hq_mp3 = self.temp_root / "hq_export_01導入.mp3"
-        recipe_path = out_dir / "debug" / "high_quality_export.json"
-        self.run_sidecar(
-            ["--export-high-quality", str(recipe_path), "--output", str(hq_mp3)],
-            inject_env=False,
+        opt_res = self.run_sidecar(
+            ["--subtitle-llm"],
+            stdin={
+                "action": "optimize-item",
+                "mode": "translate",
+                "config": self.llm_kwargs(),
+                "item": {"index": 0, "text": "旧文本", "japanese": "先輩、帰りましょう"},
+            },
+            inject_env=True,
         )
-        self.assertTrue(hq_mp3.is_file() and hq_mp3.stat().st_size > 1000)
+        opt_payload = json.loads(opt_res.stdout.strip())
+        self.assertTrue(opt_payload.get("success"), opt_payload)
+        self.assertTrue(opt_payload["item"]["text"].strip())
 
-    def test_no_subtitle_native_vad_asr_mecab_cleaning_and_dual_mode(self) -> None:
+        sum_res = self.run_sidecar(
+            ["--subtitle-llm"],
+            stdin={
+                "action": "summarize",
+                "config": self.llm_kwargs(),
+                "items": [
+                    {
+                        "index": 0,
+                        "text": "前辈，我们一起回家吧",
+                        "sourceText": "先輩、帰りましょう",
+                        "startMs": 0,
+                        "endMs": 2000,
+                    }
+                ],
+            },
+            inject_env=True,
+        )
+        sum_payload = json.loads(sum_res.stdout.strip())
+        self.assertTrue(sum_payload.get("success"), sum_payload)
+        self.assertIn("剧情摘要", sum_payload.get("summary", ""))
+
+    def test_no_subtitle_native_vad_asr_produces_tts_segments(self) -> None:
         fixture = self.create_user_project()
         out_dir = fixture.project_dir / "generated" / "assets" / "01導入_B"
 
@@ -155,9 +160,6 @@ class PackagedWorkflowTests(PackagedSidecarTestCase):
                 str(fixture.source_mp3),
                 "--output",
                 str(out_dir),
-                "--retain-original",
-                "--sync-mode",
-                "none",
                 "--asr-backend",
                 "common-asr",
                 "--asr-kwargs",
@@ -173,9 +175,13 @@ class PackagedWorkflowTests(PackagedSidecarTestCase):
         )
         result = self.extract_pipeline_result(res.stdout)
         self.assertTrue(result.get("success"))
-        self.assertTrue((out_dir / "output.mp3").is_file())
-        self.assertTrue((out_dir / "output.wav").is_file())
+        self.assertEqual(result.get("contractVersion"), 2)
+        self.assertEqual(result.get("outputMode"), "tts-segments")
         self.assertTrue(any(r.path == "/asr/job" for r in self.stub.requests))
+
+    def test_cli_help_lists_deepseek_asr_backend(self) -> None:
+        res = self.run_sidecar(["--help"], inject_env=False)
+        self.assertIn("deepseek-asr", res.stdout)
 
 
 if __name__ == "__main__":

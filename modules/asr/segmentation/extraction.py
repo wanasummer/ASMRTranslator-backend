@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from ...error import ASRError
 from ..models import AudioChunk
-from ...audio_splitter import get_ffmpeg_path
+from ...ffmpeg import get_ffmpeg_path
 
 
 def extract_chunk(

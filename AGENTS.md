@@ -29,11 +29,15 @@ This file governs the Python backend rooted at `main.py`, including `modules/`,
   mutation behavior in the contract.
 - Preserve stable identifiers, ordering, and metadata across stage boundaries unless
   a stage contract explicitly owns changing them.
+- Keep the Python backend strictly standalone and decoupled from frontend UI state:
+  expose complete CLI flags, Python APIs, and typed JSON payloads that operate
+  without a frontend, and never store or depend on frontend-only UI presets or
+  client preferences in backend configuration.
 - Keep Qwen Force Align and the FSMN/MeCab joint detector as separate intermediate
   pipelines, selected by the detect-stage factory. Qwen owns its configuration and
   word-timestamp sentence policy; FSMN owns speech atoms, mora estimates, and joint
   partitioning. Both consume `DetectStageInput` and return `DetectStageResult` to
-  the common cleanup/translation/export flow. Do not route Qwen through the FSMN
+  the common subtitle processing and export flow. Do not route Qwen through the FSMN
   aligner registry or pass FSMN sentence evidence into Qwen's partitioner.
 - Include the selected intermediate pipeline's effective settings and policy
   version in its cache identity when changing its behavior.
@@ -45,7 +49,7 @@ This file governs the Python backend rooted at `main.py`, including `modules/`,
   preserving outer timestamps, VAD lineage, overlapping speakers, and exact text.
   Punctuation owns candidate boundaries; Qwen word alignment supplies internal
   timestamps only when splitting is needed. Do not route MOSS through the Qwen
-  sentence pipeline, FSMN/MeCab, or generic Japanese cleanup. Alignment failure
+  sentence pipeline or FSMN/MeCab. Alignment failure
   explicitly retains the native block. Keep raw ASR and detected output separate
   in the project database and include effective MOSS policy in cache identity.
 
@@ -56,14 +60,46 @@ This file governs the Python backend rooted at `main.py`, including `modules/`,
   Capabilities consume typed text rows and an injected text-generation port;
   they must not import pipeline, audio, or subtitle domain modules. Subtitle
   timing and business orchestration belong in `modules/subtitle_processing/`.
-- Keep subtitle and text cleaning policies in `modules/cleaning/`, with one
-  independently toggleable capability per `capabilities/capXxx/` directory
-  (`capNonJapaneseFilter`, `capJapaneseClean`, `capInterjectionSkip`) backed by
-  its own `Config`.
-- Keep studio arrangement (draft state, subtitle optimization, TTS regeneration,
-  audio plan and renderer) in `modules/arrangement/`. Code outside the package
-  imports only from `modules.arrangement`; `editor.py` only dispatches sidecar
-  actions to the owning submodule.
+  Per-segment filtering, translation/polishing (driven by the caller's explicit
+  `translation_prompt`), and multi-engine ASR/script proofreading run through
+  unified LLM subtitle processing (`capSegmentOptimize`); do not reintroduce a
+  separate rule-based text cleaning layer or implicit TTS emotion-tag prompt
+  injection.
+- The desktop Rust runtime owns studio arrangement drafts, SQLite persistence,
+  edit orchestration, script import/versioning (TXT/MD/DOCX), audio metadata
+  read/write (`id3` + `ffprobe`/`ffmpeg`), main audio mixdown/DSP (standard 24 kHz
+  and in-pipeline lossless high-quality dual paths), and direct-copy exports.
+  Keep Python strictly as a standalone AI/NLP/TTS backend with zero `pydub`,
+  `mutagen`, telemetry upload, or hardcoded desktop plugin registry scanning.
+  Pass desktop plugin paths explicitly via `--vad-worker-root` (or
+  `ASMR_VAD_WORKER_ROOT`) and script files via `--script-path`.
+  Keep Python sidecar operations stateless for studio edits. Use
+  `--recognize-segment` for ASR, `--subtitle-llm` for subtitle operations,
+  `--synthesize-segment` for TTS, `--voice-admin` for TTS voice
+  catalog/lifecycle management, and `--capabilities` to discover registered
+  engines. Pass inputs and results through the JSON protocols implemented by
+  `modules/asr/atomic.py`, `modules/subtitle_processing/atomic.py`,
+  `modules/tts/atomic.py`, and `modules/tts/voice_admin.py`.
+- The main pipeline emits `[PIPELINE_RESULT]` with `contractVersion: 2` and
+  `outputMode` in `{"subtitles-only", "tts-segments"}`. It returns `blocks`,
+  `segments`, `referenceProfile` (and `finalVttText` for `subtitles-only`)
+  inline without SQLite URIs or desktop `runs` records.
+- Do NOT introduce `sqlite3`, `project.sqlite3`, or desktop schema ownership
+  into the Python backend. `modules/storage.py` provides pure stdlib atomic
+  UTF-8/binary filesystem helpers only, and `modules/task_cache.py` provides
+  `FileResultCache` / `NullResultCache` controlled by `--cache-dir` /
+  `--no-cache`. Keep temporary ASR slice directories inside
+  `tempfile.TemporaryDirectory` so they auto-clean after transcription, and
+  write debug/audit documents only when `--artifacts-dir` is explicitly passed.
+- Keep leaf FFmpeg/FFprobe discovery and duration probing in stdlib-only
+  `modules/ffmpeg.py`.
+- Keep domain implementations consolidated in their owning packages:
+  `modules/asr/` (with `AsrStage` and `SlicedDocumentASRAdapter`),
+  `modules/audio/` (UVR vocal-separation analysis preprocessing only via
+  `AnalysisAudio` / `AudioPreprocessor`), `modules/detect/`, `modules/llm/`,
+  `modules/subtitle_processing/`, and `modules/tts/` (with `extract_tts_references`,
+  `run_tts_artifact_check`, and stateless voice administration routed through
+  `modules/tts/voice_admin.py`).
 
 - Keep public contracts typed and explicit. Use dataclasses, TypedDicts, Protocols,
   or abstract base classes where they make boundaries clearer.
@@ -83,12 +119,12 @@ This file governs the Python backend rooted at `main.py`, including `modules/`,
 
 ## Diagnostics and Failure Behavior
 
-- Persist project-generated non-audio data in one project SQLite database using
-  `modules/storage.py` and the shared `storage_schema.sql`. Audio remains on disk.
-  Do not introduce JSON/VTT/log sidecars, legacy-file fallbacks, or SQL in pipeline
-  orchestration. Include the SQL resource explicitly in the Nuitka package.
+- Keep the Python backend stateless regarding database persistence: write all
+  logs to stdout/stderr, keep caches strictly in `--cache-dir` (or disabled
+  with `--no-cache`), and avoid leaving temporary debug/slice directories in
+  caller output directories unless `--artifacts-dir` is passed.
 
-- Save raw inputs before transforming them. Save cleaned/optimized artifacts and
+- Save raw inputs before transforming them. Save optimized/transformed artifacts and
   structured audit documents in the same project database when a transformation
   can discard information.
 - Log counts, stage names, and artifact paths; never log secrets or credentials.
@@ -118,7 +154,7 @@ This file governs the Python backend rooted at `main.py`, including `modules/`,
 - Run targeted tests while iterating, then run the full backend suite before handoff:
 
   ```powershell
-  .\.venv\Scripts\python.exe -m unittest discover -s tests
+  uv run python -m unittest discover -s tests -p "test_*.py"
   ```
 
 - Also run `python -m py_compile` for new modules and `git diff --check`.

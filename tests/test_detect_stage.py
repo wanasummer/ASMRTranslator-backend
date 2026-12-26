@@ -1,4 +1,4 @@
-from modules.storage import initialize_project, read_text, read_bytes, read_json, save_text, save_json, contains, address
+from modules.storage import initialize_project, read_text, read_bytes, read_json, save_text, save_json, contains
 from tests.llm_support import subtitle_stage_factory
 """Japanese sentence detection, acoustic alignment, and pipeline handoff."""
 
@@ -155,6 +155,37 @@ class JapaneseSentenceDetectorTests(unittest.TestCase):
         self.assertTrue(detection.tokens)
         self.assertLess(detection.parse_confidence, 0.2)
 
+    def test_ascii_period_is_terminal_only_when_standalone(self):
+        detection = analyze("こんにちは.はい.")
+        dot_boundaries = [
+            boundary for boundary in detection.boundaries
+            if detection.tokens[boundary.token_index - 1].surface == "."
+        ]
+        self.assertEqual(len(dot_boundaries), 2)
+        self.assertEqual(dot_boundaries[0].language_score, 1.0)
+        self.assertIn("terminal_punctuation", dot_boundaries[0].reasons)
+        self.assertEqual(dot_boundaries[1].language_score, 1.0)
+        self.assertIn("end_of_slice", dot_boundaries[1].reasons)
+
+        quoted = analyze("「こんにちは.」はい.")
+        close_idx = [t.surface for t in quoted.tokens].index("」")
+        self.assertIn("quoted_terminal", quoted.boundaries[close_idx].reasons)
+
+        for non_terminal in ("3.5秒です", "Dr.Smithが来た", "サンドイッチ...されちゃいましたね"):
+            with self.subTest(text=non_terminal):
+                parsed = analyze(non_terminal)
+                for boundary in parsed.boundaries[:-1]:
+                    if parsed.tokens[boundary.token_index - 1].surface == ".":
+                        self.assertNotIn("terminal_punctuation", boundary.reasons)
+                        self.assertLess(boundary.language_score, 1.0)
+
+        conservative = analyze("あ.い", conservative=True)
+        self.assertFalse(conservative.tokens[1].unknown)
+        self.assertIn("terminal_punctuation", conservative.boundaries[1].reasons)
+        decimal = analyze("3.5", conservative=True)
+        self.assertTrue(decimal.tokens[1].unknown)
+        self.assertNotIn("terminal_punctuation", decimal.boundaries[1].reasons)
+
 
 class JointVadAlignerTests(unittest.TestCase):
     def test_slow_nominal_question_does_not_pull_text_across_pause(self):
@@ -226,6 +257,47 @@ class JointVadAlignerTests(unittest.TestCase):
         self.assertEqual([block.text for block in result.blocks], [
             "今日はいい。", "明日も行く。",
         ])
+
+    def test_zero_gap_without_terminal_punctuation_does_not_split(self):
+        atoms = (region("a", 0, 1200), region("b", 1200, 2600))
+        result, _ = align("今日はとてもいい天気ですね", atoms)
+        self.assertEqual(len(result.blocks), 1)
+        self.assertEqual(result.blocks[0].text, "今日はとてもいい天気ですね")
+
+    def test_slice_69680_89860_ascii_period_and_zero_gap_regression(self):
+        atoms = tuple(region(f"atom-{i}", start, end) for i, (start, end) in enumerate([
+            (69680, 71630),
+            (71840, 73110),
+            (73110, 75430),
+            (75430, 76070),
+            (76070, 77370),
+            (77370, 78810),
+            (78810, 81710),
+            (82200, 85520),
+            (86060, 87050),
+            (87160, 88420),
+            (88420, 89840),
+        ]))
+        text = (
+            "子供みたいに無くれちゃって、それだったらレオが挨拶すればいいんじゃないの?"
+            "我,私が?なんでよ?"
+            "不該者的我,私がするのはイヤなんでしょう."
+            "だったらレオから皆さんにご挨拶スタート."
+            "え、えっと、私は川村レオ."
+        )
+        result, _ = align(text, atoms)
+        self.assertFalse(any(block.text.startswith(".") for block in result.blocks))
+        by_text = {block.text: (block.start_ms, block.end_ms) for block in result.blocks}
+        self.assertIn("だったらレオから皆さんにご挨拶スタート.", by_text)
+        self.assertEqual(by_text["だったらレオから皆さんにご挨拶スタート."], (82200, 85520))
+        self.assertIn("え、えっと、私は川村レオ.", by_text)
+        self.assertEqual(by_text["え、えっと、私は川村レオ."], (86060, 89840))
+        outer_block = next(
+            block for block in result.blocks
+            if "不該者的我,私がするのはイヤなんでしょう." in block.text
+        )
+        self.assertEqual(outer_block.end_ms, 81710)
+        self.assertIn(outer_block.start_ms, (77370, 78810))
 
     def test_every_atom_and_token_is_owned_once_without_mutation(self):
         atoms = (
@@ -338,7 +410,6 @@ class DetectStageTests(unittest.TestCase):
         self.assertEqual([block.text for block in result.blocks], [
             "今日は休みです。", "明日は仕事です。",
         ])
-        self.assertTrue(all(not block.cleaned_source_text for block in result.blocks))
         self.assertTrue(all(not block.translation_available for block in result.blocks))
         self.assertEqual(audit["summary"]["outputSentences"], 2)
         self.assertEqual(audit["slices"][0]["detection"]["method"], "mecab-unidic-lite")
@@ -390,27 +461,34 @@ class PipelineHandoffTests(unittest.TestCase):
         class StopAfterHandoff(Exception):
             pass
 
-        cleaner = Mock(name="cleaner")
-        cleaner.clean.side_effect = StopAfterHandoff()
+        captured_blocks = []
+
+        def stop_at_subtitle_stage(blocks, config, **kwargs):
+            captured_blocks.extend(blocks)
+            raise StopAfterHandoff()
+
         with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
             analysis = stack.enter_context(patch("modules.vad.stage.run_analysis_stage"))
-            legacy_vad = stack.enter_context(patch("modules.pipeline._run_vad_stage"))
+            legacy_vad = stack.enter_context(patch("modules.vad.stage.run_vad_stage"))
             stack.enter_context(patch("modules.asr.create_asr", return_value=adapter))
             stack.enter_context(patch("modules.detect.create_detect_stage", return_value=stage))
-            stack.enter_context(patch("modules.pipeline._create_japanese_cleaner_with_fallback", return_value=cleaner))
+            stack.enter_context(patch(
+                "modules.subtitle_processing.create_subtitle_stage",
+                side_effect=subtitle_stage_factory(stop_at_subtitle_stage),
+            ))
             with self.assertRaises(PipelineError) as failure:
                 run_pipeline("unused.wav", "", directory, asr_backend="chickenrice",
-                             asr_kwargs={"language": "ja"}, detect_enabled=True)
+                             asr_kwargs={"language": "ja"}, llm_kwargs={"api_key": "test", "model": "test"},
+                             detect_enabled=True)
             self.assertIsInstance(failure.exception.cause, StopAfterHandoff)
         analysis.assert_not_called()
         legacy_vad.assert_not_called()
         adapter.transcribe_document.assert_awaited_once_with("unused.wav", [])
         self.assertEqual(stage.run.call_args.args[0].asr_blocks, (source,))
-        self.assertEqual(cleaner.clean.call_args.args[0], [detected])
+        self.assertEqual(captured_blocks, [detected])
 
-    def test_detect_runs_before_cleaner_and_translation_keeps_its_timeline(self):
+    def test_detect_runs_before_translation_and_keeps_its_timeline(self):
         from modules.pipeline import run_pipeline
-        from modules.cleaning import RegexJapaneseCleaner
 
         slices, analysis = analyze_regions([SpeechRegion(1, 3)], {})
         parent = VTTBlock(
@@ -445,15 +523,7 @@ class PipelineHandoffTests(unittest.TestCase):
         fake_stage.run.return_value = DetectStageResult(
             (detected_block,), {"alignedSlices": 1}
         )
-        cleaner = RegexJapaneseCleaner()
-        cleaner_inputs, translator_inputs, captured = [], [], []
-
-        class RecordingCleaner:
-            name = cleaner.name
-
-            def clean(self, blocks):
-                cleaner_inputs.extend(blocks)
-                return cleaner.clean(blocks)
+        translator_inputs, captured = [], []
 
         class StopAfterHandoff(Exception):
             pass
@@ -476,11 +546,7 @@ class PipelineHandoffTests(unittest.TestCase):
             ))
             stack.enter_context(patch("modules.asr.create_asr", return_value=object()))
             stack.enter_context(patch(
-                "modules.asr_engine.transcribe_slices", return_value=[parent]
-            ))
-            stack.enter_context(patch(
-                "modules.pipeline._create_japanese_cleaner_with_fallback",
-                return_value=RecordingCleaner(),
+                "modules.asr.slice_engine.transcribe_slices", return_value=[parent]
             ))
             stack.enter_context(patch(
                 "modules.subtitle_processing.create_subtitle_stage", side_effect=subtitle_stage_factory(translate)
@@ -488,8 +554,7 @@ class PipelineHandoffTests(unittest.TestCase):
             stack.enter_context(patch(
                 "modules.detect.create_detect_stage", return_value=fake_stage
             ))
-            stack.enter_context(patch("modules.pipeline.get_audio_duration", return_value=8))
-            stack.enter_context(patch("modules.pipeline.split_audio", side_effect=split))
+            stack.enter_context(patch("modules.pipeline.extract_tts_references", side_effect=split))
             from modules.error import PipelineError
             with self.assertRaises(PipelineError):
                 run_pipeline(
@@ -506,7 +571,6 @@ class PipelineHandoffTests(unittest.TestCase):
         detect_input = fake_stage.run.call_args.args[0].asr_blocks
         self.assertEqual(fake_stage.run.call_count, 1)
         self.assertEqual([block.text for block in detect_input], ["これは日本語です。"])
-        self.assertEqual([block.text for block in cleaner_inputs], ["検出した日本語。"])
         self.assertEqual([block.text for block in translator_inputs], ["検出した日本語。"])
         self.assertEqual(
             [(block.start_ms, block.end_ms, block.text) for block in captured],

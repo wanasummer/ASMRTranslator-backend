@@ -7,7 +7,7 @@ from unittest.mock import patch
 import wave
 
 import httpx
-from modules.audio_preprocessing import AudioPreparationError, UvrAudio, create_audio_preprocessor
+from modules.audio.preprocessing import AudioPreparationError, UvrAudio, create_audio_preprocessor
 
 
 def wav(frames=4410):
@@ -39,10 +39,15 @@ class AnalysisAudioTests(unittest.TestCase):
             import re
             request_id = re.search(rb'name="request_id"\r\n\r\n([0-9a-f]{32})', body)[1].decode()
             return httpx.Response(200, content=wav(returned_frames), headers={"X-Request-ID": request_id, "X-UVR-API": "uvr/1"})
-        adapter = UvrAudio("http://uvr.test", client_factory=lambda **kwargs: httpx.Client(transport=httpx.MockTransport(handle)))
+        adapter = UvrAudio(
+            "http://uvr.test",
+            cache_dir=str(root / "cache"),
+            artifacts_dir=str(root / "artifacts"),
+            client_factory=lambda **kwargs: httpx.Client(transport=httpx.MockTransport(handle)),
+        )
         def normalize(command, **kwargs):
             shutil.copyfile(source, command[-1])
-        with patch("modules.audio_preprocessing.subprocess.run", side_effect=normalize):
+        with patch("modules.audio.preprocessing.subprocess.run", side_effect=normalize):
             result = adapter.prepare(str(source), root / "generated")
             self.assertNotEqual(result.path, str(source))
             adapter.prepare(str(source), root / "generated")

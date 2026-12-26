@@ -9,14 +9,11 @@ from modules.llm import LLMConfig, LLMRuntime, is_configured
 from modules.llm import runtime as llm_runtime
 from modules.llm.factory import create_capabilities
 from modules.llm.providers import parsing as provider_parsing
-from modules.llm.capabilities.capPolish import parsing as polish_parsing
-from modules.llm.capabilities.capTranslation import parsing as translation_parsing
-from modules.llm import tts_style
 from modules import text_normalization as normalization
 from modules.subtitle_processing import timeline
 from modules.text_normalization import strip_emotion_tags
 from modules.error import LLMError, PipelineError
-from modules.tts_engine import prepare_text_for_synthesis
+from modules.tts.batch_engine import prepare_text_for_synthesis
 from modules.vtt_parser import VTTBlock
 from tests.llm_support import FakeResponse as _FakeResponse, FakeHttpx, process_subtitles, process_asr
 
@@ -63,14 +60,21 @@ class RequestFormatTest(unittest.TestCase):
     def test_official_deepseek_openai_disables_thinking_for_every_request(self):
         for base in ('https://api.deepseek.com', 'https://api.deepseek.com/v1', 'https://api.deepseek.com/chat/completions'):
             with self.subTest(base=base):
-                fake = FakeHttpx([_openai_resp('好'), _openai_resp('摘要'), _openai_resp('0\t译文。'), _openai_resp('0.1\t译文。'), _openai_resp('译文。')])
+                fake = FakeHttpx([
+                    _openai_resp('好'),
+                    _openai_resp('摘要'),
+                    _openai_resp('中文优化。'),
+                    _openai_resp('日译中。'),
+                    _openai_resp('{"action":"keep","sentences":["译文。"]}'),
+                ])
                 client = create_capabilities(LLMConfig(**_cfg(base_url=base, model='deepseek-flash')))
+                row = _blocks('原句')[0]
                 with mock.patch.object(llm_runtime, 'httpx', fake):
                     asyncio.run(client.runtime.check_connection())
                     asyncio.run(client.summary.summarize(_blocks('原句')))
-                    asyncio.run(client.polish.polish(_blocks('原句'), '摘要'))
-                    self.assertEqual(asyncio.run(client.translation.translate(_blocks('原句'), '摘要')), {0: ['译文。']})
-                    self.assertEqual(asyncio.run(client.translation._translate_single(_blocks('原句')[0], '摘要')), ['译文。'])
+                    asyncio.run(client.polish.optimize_chinese_text(row, '原句'))
+                    asyncio.run(client.translation.optimize_from_japanese(row, '原句'))
+                    asyncio.run(client.segment_optimize.process(_blocks('原句'), '摘要', source='asr'))
                 self.assertEqual(len(fake.calls), 5)
                 for call in fake.calls:
                     self.assertEqual(call['json']['thinking'], {'type': 'disabled'})
@@ -83,13 +87,17 @@ class RequestFormatTest(unittest.TestCase):
 
     def test_openai_request_format(self):
         blocks = _blocks('原句一', '原句二')
-        fake = FakeHttpx([_openai_resp('摘要'), _openai_resp('0\t你好，世界。\n1\t[whispering] 小声一点。')])
+        fake = FakeHttpx([
+            _openai_resp('摘要'),
+            _openai_resp('{"action":"keep","sentences":["你好，世界。"]}'),
+            _openai_resp('{"action":"keep","sentences":["[whispering] 小声一点。"]}'),
+        ])
         with mock.patch.object(llm_runtime, 'httpx', fake):
-            blocks, stats = process_subtitles(blocks, _cfg())
+            blocks, stats = process_subtitles(blocks, _cfg(max_concurrent=1))
         self.assertEqual(stats['rewritten'], 2)
         self.assertEqual(blocks[0].text, '你好，世界。')
         self.assertEqual(blocks[1].text, '[whispering] 小声一点。')
-        p1, p2 = (fake.calls[0], fake.calls[1])
+        p1 = fake.calls[0]
         self.assertEqual(p1['url'], 'https://api.openai.com/v1/chat/completions')
         self.assertEqual(p1['headers']['Authorization'], 'Bearer sk-test')
         self.assertEqual(p1['json']['model'], 'gpt-test')
@@ -106,11 +114,11 @@ class RequestFormatTest(unittest.TestCase):
 
     def test_anthropic_request_format(self):
         blocks = _blocks('原句一')
-        fake = FakeHttpx([_anthropic_resp('摘要'), _anthropic_resp('0\t你好，世界。')])
+        fake = FakeHttpx([_anthropic_resp('摘要'), _anthropic_resp('{"action":"keep","sentences":["你好，世界。"]}')])
         cfg = _cfg(provider='anthropic', base_url='https://api.anthropic.com')
         with mock.patch.object(llm_runtime, 'httpx', fake):
             blocks, _ = process_subtitles(blocks, cfg)
-        p1, p2 = (fake.calls[0], fake.calls[1])
+        p1 = fake.calls[0]
         self.assertEqual(p1['url'], 'https://api.anthropic.com/v1/messages')
         self.assertEqual(p1['headers']['x-api-key'], 'sk-test')
         self.assertEqual(p1['headers']['anthropic-version'], '2023-06-01')

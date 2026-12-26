@@ -1,4 +1,4 @@
-from modules.storage import initialize_project, read_text, read_bytes, read_json, save_text, save_json, contains, address
+from modules.storage import initialize_project, read_text, read_bytes, read_json, save_text, save_json, contains
 """Model-free tests for schema, per-segment isolation and the HTTP boundary."""
 
 import asyncio
@@ -20,7 +20,7 @@ from modules.tts.factory import create_tts
 from modules.tts.plugin_contract import TTSSynthesisResult
 from modules.tts.plugin_manifest import read_runtime_configuration, resolve_parameters, validate_manifest
 from modules.tts.plugin_writer import write_plugin_result
-from modules.tts_engine import generate_tts
+from modules.tts.batch_engine import generate_tts
 
 
 def wav_bytes(frames=80):
@@ -161,7 +161,7 @@ class AdapterTests(unittest.TestCase):
             source.write_bytes(wav_bytes())
             adapter = CommonTTSAdapter(manifest=descriptor(), base_url="http://test",
                                        transport=httpx.MockTransport(handle))
-            with patch("modules.tts_engine._get_adapter", return_value=adapter):
+            with patch("modules.tts.batch_engine._get_adapter", return_value=adapter):
                 with self.assertRaises(PipelineError) as raised:
                     generate_tts([{"index": 0, "text": "中文", "speech_file": str(source)}],
                                  folder, max_concurrent=1, backend="common-tts")
@@ -195,7 +195,7 @@ class AdapterTests(unittest.TestCase):
                 read_runtime_configuration(io.BytesIO(raw))
 
     def test_artifact_regeneration_keeps_the_same_upstream_segment_input(self):
-        from modules.audio_handlers import TTSArtifactHandler
+        from modules.tts.artifact_check import run_tts_artifact_check
         calls = []
         def handle(request):
             calls.append(request.read())
@@ -206,8 +206,8 @@ class AdapterTests(unittest.TestCase):
             output = Path(folder) / "tts_0003.wav"; output.write_bytes(wav_bytes())
             segment = {"index": 3, "segment_id": "stable-42", "text": "中文", "speech_file": str(source), "tts_file": str(output)}
             kwargs = dict(manifest=descriptor(), base_url="http://test", transport=httpx.MockTransport(handle))
-            with patch("modules.audio_handlers.detect_tts_artifact", side_effect=[{"flagged": True}, {"flagged": False}]):
-                result = TTSArtifactHandler(backend="common-tts", backend_kwargs=kwargs).process([segment], folder, max_workers=1)
+            with patch("modules.tts.artifact_check.detect_tts_artifact", side_effect=[{"flagged": True}, {"flagged": False}]):
+                result = run_tts_artifact_check([segment], folder, backend="common-tts", backend_kwargs=kwargs, max_workers=1)
             self.assertIn(b'"id": "stable-42"', calls[0])
             self.assertIn(b'source_speech.wav', calls[0])
             self.assertTrue(Path(result[0]["tts_file"]).is_file())
@@ -229,7 +229,7 @@ class AdapterTests(unittest.TestCase):
                         for i in range(2)]
             kwargs = dict(manifest=descriptor(), base_url="http://test", transport=httpx.MockTransport(handle))
             adapter = create_tts("common-tts", **kwargs)
-            with patch("modules.tts_engine._get_adapter", return_value=adapter):
+            with patch("modules.tts.batch_engine._get_adapter", return_value=adapter):
                 result = generate_tts(segments, folder, max_concurrent=2, backend="common-tts")
             self.assertEqual([s["segment_id"] for s in result], ["stable-0", "stable-1"])
             self.assertTrue(all(Path(s["tts_file"]).is_file() for s in result))

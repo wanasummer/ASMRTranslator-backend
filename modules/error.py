@@ -209,6 +209,31 @@ class _RetryableTTSError(TTSError): pass
 class LLMError(_LegacyStageError): default_code = "LLM_RESPONSE_INVALID"
 class VADUnavailableError(_LegacyStageError, RuntimeError): default_code = "VAD_RUNTIME_UNAVAILABLE"
 
+
+def run_required_stage(code: str, operation, *args, **kwargs):
+    """Run one required stage without leaking implementation exceptions."""
+    try:
+        return operation(*args, **kwargs)
+    except PipelineError:
+        raise
+    except Exception as error:
+        locked = file_in_use_error(error)
+        if locked is not None:
+            path = locked.filename2 if locked.filename2 is not None else locked.filename
+            raise ExportError(
+                descriptor("OUTPUT_FILE_IN_USE"),
+                detail=str(locked),
+                cause=error,
+                context={"path": str(path)} if path is not None else None,
+            ) from error
+        if isinstance(error, PermissionError):
+            raise ExportError(descriptor("OUTPUT_WRITE_DENIED"), detail=str(error), cause=error) from error
+        if isinstance(error, OSError):
+            disk_full = getattr(error, "errno", None) == 28 or getattr(error, "winerror", None) == 112
+            mapped = "OUTPUT_DISK_FULL" if disk_full else code
+            raise AudioProcessingError(descriptor(mapped), detail=str(error), cause=error) from error
+        raise AudioProcessingError(descriptor(code), detail=str(error), cause=error) from error
+
 def unexpected_error(error: Exception) -> PipelineError:
     return error if isinstance(error, PipelineError) else PipelineError(
         descriptor("PROGRAM_UNEXPECTED"), detail=str(error), cause=error)

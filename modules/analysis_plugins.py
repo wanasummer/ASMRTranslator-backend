@@ -12,7 +12,7 @@ import wave
 
 import httpx
 
-from .audio_splitter import get_ffmpeg_path
+from .ffmpeg import get_ffmpeg_path
 from .network import NetworkPolicy, sync_client
 
 

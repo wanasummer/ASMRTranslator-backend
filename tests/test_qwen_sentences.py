@@ -1,4 +1,4 @@
-from modules.storage import initialize_project, read_text, read_bytes, read_json, save_text, save_json, contains, address
+from modules.storage import initialize_project, read_text, read_bytes, read_json, save_text, save_json, contains
 """Qwen policy isolation and common downstream handoff contracts."""
 
 from dataclasses import replace
@@ -18,7 +18,7 @@ from modules.detect.qwen_sentences import QwenSentencePartitioner
 from modules.detect.aligners import create_sentence_aligner
 from modules.detect.contracts import DetectError
 from modules.subtitle_processing.timeline import _build_sentence_blocks
-from modules.pipeline import _serialize_parsed_vtt_block
+from modules.asr.artifacts import serialize_subtitle_block as _serialize_parsed_vtt_block
 from modules.vad.contracts import AsrSlice
 from modules.vtt_parser import VTTBlock
 
@@ -139,6 +139,7 @@ class QwenPipelineIsolationTests(unittest.TestCase):
         partitioner = QwenSentencePartitioner(QwenConfig())
         self.assertEqual(partitioner.partition(words, "お布団...の中です。")[0], [2])
         self.assertEqual(partitioner.partition(words, "お布団。の中です。")[0], [0, 2])
+        self.assertEqual(partitioner.partition(words, "お布団.の中です.")[0], [0, 2])
 
     def test_paused_complete_sentences_still_split(self):
         words = [{"text": "こんばんは", "start_ms": 0, "end_ms": 700},

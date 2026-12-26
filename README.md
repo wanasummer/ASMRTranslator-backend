@@ -1,7 +1,7 @@
 <h1 align="center">ASMRTranslator Backend</h1>
 
-<p align="center"><strong>日文 ASMR → 中文配音</strong></p>
-<p align="center">可独立运行、可接入桌面应用的 Python 音频处理后端</p>
+<p align="center"><strong>日文 ASMR → 字幕 / 中文分段配音 AI 推理后端</strong></p>
+<p align="center">可独立运行、无桌面耦合、供任意前端或服务调用的 Python AI/NLP/TTS 引擎</p>
 
 <p align="center">
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/Python-3.11-3776AB?style=flat-square&amp;logo=python&amp;logoColor=white" alt="Python 3.11"></a>
@@ -13,26 +13,45 @@
 
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
+  <a href="#架构边界">架构边界</a> ·
   <a href="#处理流程">处理流程</a> ·
-  <a href="#配置与日志">配置与日志</a> ·
+  <a href="docs/API.md">接口与协议文档</a> ·
   <a href="#开发与打包">开发与打包</a> ·
   <a href="#许可">许可</a>
 </p>
 
 ---
 
-支持可选字幕、语音识别、LLM 翻译润色、多种 TTS、音频同步、编排与导出。
+本仓库是 **ASMRTranslator** 的独立 Python 后端（当前版本 **1.7.0**），专注于 AI/NLP/TTS 能力：
+
+- 可选 **UVR 人声分离预处理**（独立分析轨，不改写原始主音频）
+- **VAD 人声检测**（内置原生 `fsmn-vad` 与可插拔 `asmr-vad`）
+- **8 种 ASR 引擎**与**多引擎/台本校对**（含 `chickenrice` 文档式转写、`moss-transcribe-diarize`、`common-asr` 插件等）
+- **4 条句界检测与时间轴对齐路线**（`joint-vad`、`qwen-force-align`、`moss-native`、`asr-boost`）
+- **统一 LLM 字幕处理**（`capSummary` / `capTranslation` / `capPolish` / `capSegmentOptimize` / `capRestructure`）
+- **分段 TTS 合成**（`subtitles-only` / `edge-tts` / `mimo-tts` / `fish-audio` / `minimax-tts` / `common-tts`）与音频劣化重生成检查
+- **无状态 JSON 原子协议**（`--recognize-segment`、`--subtitle-llm`、`--synthesize-segment`、`--voice-admin`、`--preflight`、`--capabilities`）
+
+> **零桌面耦合**：后端不依赖 `pydub`、`mutagen`、前端配置、插件注册表扫描或远程错误上报。主音频切分、响度匹配、幻听 DSP、监听模式混音、无损高音质双线路渲染、台本导入、ID3 元数据读写与导出全部由调用方（例如桌面端的 Rust 运行时）负责。
 
 ## 快速开始
 
-> **运行环境**：Windows x64 · Python 3.11 · uv。仓库已随附 Windows 版 FFmpeg、FFprobe 和 VAD 运行资源。
+> **运行环境**：Windows x64 · Python 3.11 · uv。仓库随附 Windows 版 FFmpeg / FFprobe 与原生 FSMN-VAD 资源。
 
 ```powershell
 uv sync --frozen
-uv run python main.py "audio.mp3" "subtitles.vtt" --output "./output/demo"
+
+# 1) 仅生成字幕（subtitles-only）
+uv run python main.py "audio.mp3" "subtitles.vtt" --output "./output/demo" --tts-backend subtitles-only
+
+# 2) 生成分段 TTS 音频与 v2 tts-segments 交接契约
+uv run python main.py "audio.mp3" "subtitles.vtt" --output "./output/demo" --tts-backend edge-tts
+
+# 3) 查询注册引擎能力清单
+uv run python main.py --capabilities
 ```
 
-字幕支持 **VTT / SRT / LRC**；省略字幕时需配置 ASR 及翻译服务。外部服务的地址、API Key 和音色由使用者自行提供。
+字幕支持 **VTT / SRT / LRC**（自动识别编码）；省略字幕时需通过 `--asr-backend`、`--asr-kwargs` 与 `--llm-kwargs` 配置识别和翻译服务。完整参数、stdin/stdout 协议与 Python API 见 [docs/API.md](docs/API.md)。
 
 <details>
 <summary>查看全部命令行参数</summary>
@@ -43,83 +62,85 @@ uv run python main.py --help
 
 </details>
 
+## 架构边界
+
+| 职责 | 归属 | 说明 |
+| --- | --- | --- |
+| VAD / ASR / 多引擎校对 / Detect 对齐 | Python 后端 (`models/`) | 本仓库 |
+| LLM 翻译、摘要、润色、重排与分段优化 | Python 后端 (`models/`) | 本仓库 |
+| 参考语音截取、TTS 逐段合成与劣化检测 | Python 后端 (`models/`) | 输出 `tts-segments`（`contractVersion: 2`） |
+| 音色目录/克隆/设计管理（`--voice-admin`） | Python 后端 (`models/`) | 无状态 JSON 协议 |
+| 预检与能力发现（`--preflight` / `--capabilities`） | Python 后端 (`models/`) | 无状态 JSON 协议 |
+| 主音频混音、响度匹配、幻听 DSP、监听模式 | 调用方（如 Rust `dubbing_render.rs`） | 支持标准 24kHz 与管线内高音质无损直通双线路 |
+| ID3 / 音频元数据读写与封面嵌入 | 调用方（如 Rust `audio_metadata.rs`） | 无 `mutagen` 依赖 |
+| 台本解析/版本化（TXT/MD/DOCX） | 调用方（如 Rust `script_import.rs`） | 后端仅接收显式 `--script-path` |
+| 插件注册表发现、UI 预设、日志上报 | 调用方 | 后端仅接受显式 `--vad-worker-root` 等参数 |
+
 ## 处理流程
 
 ```mermaid
 flowchart LR
-    Audio["原始音频"] --> UVR["UVR 人声分离<br/>可选分析预处理"]
-    UVR --> VAD["VAD 人声检测"]
-    VAD --> ASR["ASR 语音识别<br/>生成日语原文"]
+    Audio["原始音频"] --> UVR["UVR 人声分离<br/>可选分析轨"]
+    UVR --> VAD["VAD 人声检测<br/>fsmn-vad / asmr-vad"]
+    VAD --> ASR["ASR 语音识别<br/>8 种注册引擎 + 可选多引擎校对"]
 
-    subgraph Qwen["Qwen 独立路线"]
-        QAlign["日语词级对齐"] --> QSplit["独立规则分句"]
+    subgraph Detect["Detect 句界对齐路线（按需选择）"]
+        QAlign["qwen-force-align<br/>词级对齐"]
+        FAlign["joint-vad<br/>FSMN + MeCab 联合切分"]
+        MAlign["moss-native<br/>句末断句 + 能量低谷"]
+        ABoost["asr-boost<br/>ASR 增强边界"]
     end
 
-    subgraph FSMN["FSMN / MeCab 路线"]
-        FDetect["日语句界 + 细粒度 VAD"] --> FAlign["时长估算 + 联合切分"]
-    end
+    ASR --> Detect
+    Detect --> LLM["LLM 统一字幕处理<br/>capSegmentOptimize / capRestructure"]
+    Subtitle["已有字幕<br/>VTT / SRT / LRC"] --> LLM
+    Script["外部台本<br/>--script-path"] --> LLM
 
-    subgraph MOSS["MOSS 专属路线"]
-        MDetect["句末断句 + 音拍权重估算"] --> MAlign["声学短时能量低谷寻优"]
-    end
-
-    ASR --> QAlign
-    ASR --> FDetect
-    ASR --> MDetect
-    QSplit --> Merge["统一字幕与时间轴<br/>日语清洗"]
-    FAlign --> Merge
-    MAlign --> Merge
-    Merge --> LLM["LLM<br/>摘要 → 翻译 → 可选润色"]
-    Subtitle["已有字幕"] --> LLM
-    LLM --> TTS["TTS 配音<br/>响度与时长调整"]
-    TTS --> Output["汇总输出<br/>音频合成 + 字幕导出"]
+    LLM -->|subtitles-only| SubOut["final.vtt<br/>outputMode: subtitles-only"]
+    LLM -->|TTS 合成| Ref["参考音频切片<br/>extract_tts_references"]
+    Ref --> TTS["TTS 分段合成<br/>+ 可选劣化检测"]
+    TTS --> SegOut["debug/_parsed_vtt.json + segments<br/>outputMode: tts-segments (v2)"]
 ```
 
+## 存储与配置
 
-## 配置与日志
+本后端**完全无 SQLite 依赖**，不创建 `project.sqlite3`，不返回 `sqlite:` 私有 URI，也不扫描桌面端 `~/.asmrts` 或 `%APPDATA%/ASMRTranstor/plugins.json`：
 
-项目生成的非音频数据统一存储在 SQLite 中，包括字幕、阶段缓存、原始响应、
-清洗/对齐审计、编排草稿、音频元数据快照和运行日志。桌面端每个项目共用
-`generated/project.sqlite3`，音频位于 `generated/assets/`、`generated/reference-audio/`
-及 `generated/artifact/`。独立 CLI 将 `--output` 作为数据库与音频的存储根。
-接口返回的 `sqlite:` 引用是数据库文档地址，不是文件路径。
-旧版 JSON/VTT/日志文件不再作为内部存储或恢复来源。
-
-用户配置沿用用户目录下的 `.asmrts`，已有环境变量优先。
-
-| 配置项 | 说明 |
-| --- | --- |
-| 本地日志与过程产物 | 保存在任务输出目录 |
-| `ASMR_LOG_UPLOAD_URL` | 远程错误上报地址；源码未配置时默认为空 |
-| `ASMR_DISABLE_LOG_UPLOAD=1` | 关闭远程错误上报 |
-
-正式构建可将 Workflow 提供的地址嵌入 EXE，运行时环境变量仍可覆盖。日志上报不需要 token。
+- 阶段断点缓存（UVR / ASR / LLM / TTS / 劣化检测）通过 `--cache-dir <dir>` 启用（基于原子 JSON 文件的 `FileResultCache`）；传 `--no-cache` 或不传时禁用缓存。
+- 调试/审计文档（`vad_output/`、`asr_subtitles/`、`detect_output/`、`llm_subtitles/decisions.json` 等）仅在显式传入 `--artifacts-dir <dir>` 时落盘；未传入时使用临时目录并在任务结束后自动删除。
+- ASR 切片 WAV（`asr_slices` / `shared_chunks`）始终在临时目录中生成并在转写结束后自动清理。
+- 所有配置均通过 CLI 参数、JSON stdin 或环境变量显式传入；运行日志直接输出到 stdout/stderr。
 
 ## 开发与打包
 
-LLM 通过 `modules/llm/` 独立复用：`runtime.py` 负责请求、重试和缓存，`providers/` 负责服务商协议，`factory.py` 注册能力。每个能力单独放在 `capabilities/capXxx/`：`capSummary` 摘要、`capTranslation` 翻译、`capPolish` 润色及同语言编辑。字幕业务通过 `modules/subtitle_processing/` 调用这些能力并处理时间轴，返回新的字幕块；其他模块也可直接注入、调用所需能力。
-
-**运行测试**
+- **运行全部测试**：
 
 ```powershell
-uv run python -m unittest discover -s tests
+uv run python -m unittest discover -s tests -p "test_*.py"
 ```
 
-**构建后端**（需要 Node.js）
+- **构建独立可执行后端**（需要 Node.js）：
 
 ```powershell
 uv sync --all-groups --frozen
 node scripts/build-nuitka.js
 ```
 
-产物：`build_staging_elec/resources/main.exe`；桌面项目可通过构建环境变量 `ASMR_SIDECAR_RESOURCE_DIR` 指定产物目录。部署时还需提供 `ffmpeg_bin/` 中的 FFmpeg、FFprobe。
+产物输出至 `build_staging_elec/resources/main.exe`（部署时附带 `ffmpeg_bin/` 下的 FFmpeg 与 FFprobe）。
 
 | 位置 | 用途 |
 | --- | --- |
-| [`main.py`](main.py) | 命令行入口 |
-| [`modules/pipeline.py`](modules/pipeline.py) | 流程编排 |
-| [`modules/`](modules/) | 各处理阶段的实现 |
-| [`tests/`](tests/) | 单元测试与契约验证 |
+| [`main.py`](main.py) | 命令行入口与无状态协议分发 |
+| [`docs/API.md`](docs/API.md) | 独立调用方 API 与 JSON 协议完整文档 |
+| [`modules/pipeline.py`](modules/pipeline.py) | 主流程编排（`PipelineConfig` / `TtsStageConfig`） |
+| [`modules/asr/`](modules/asr/) | 8 种 ASR 适配器、切片转写与原子协议 |
+| [`modules/audio/`](modules/audio/) | 仅含 UVR 分析预处理（主混音已迁移至 Rust） |
+| [`modules/detect/`](modules/detect/) | 4 条句界检测与时间轴对齐路线 |
+| [`modules/llm/`](modules/llm/) | 多服务商传输层与 5 项独立能力插件 |
+| [`modules/subtitle_processing/`](modules/subtitle_processing/) | 字幕业务编排、台本校对与原子协议 |
+| [`modules/tts/`](modules/tts/) | TTS 适配器、参考提取、劣化检测与音色管理 |
+| [`modules/vad/`](modules/vad/) | 原生 FSMN-VAD 与可插拔 VAD 运行时 |
+| [`tests/`](tests/) | 单元测试、架构约束测试与打包端到端测试 |
 
 ## 许可
 

@@ -1,6 +1,6 @@
 from io import StringIO
-from modules.storage import read_text, read_json, contains, address
-"""Tests for modules.asr_engine (transcribe_slices orchestration).
+from modules.storage import read_text, read_json, contains
+"""Tests for modules.asr.slice_engine (transcribe_slices orchestration).
 
 Run from the project root:  python -m unittest tests.test_asr_engine
 Fully offline — create_asr and extract_ranges are stubbed; no
@@ -23,7 +23,7 @@ from modules.asr import ASRError
 from modules.error import PipelineError
 from modules.asr.models import ASRSegment, ASRResult, AudioChunk
 from modules.asr.no_speech import ASRNoSpeechError
-from modules.asr_engine import transcribe_slices
+from modules.asr.slice_engine import transcribe_slices
 from modules.vad import SpeechRegion
 from modules.vtt_parser import VTTBlock
 
@@ -109,7 +109,7 @@ class TranscribeSlicesTest(unittest.TestCase):
 
     def test_qwen_workspace_id_reaches_the_slice_adapter(self):
         adapter = _FakeAdapter()
-        with mock.patch("modules.asr_engine.create_asr", return_value=adapter) as factory, \
+        with mock.patch("modules.asr.slice_engine.create_asr", return_value=adapter) as factory, \
              tempfile.TemporaryDirectory() as directory:
             blocks = transcribe_slices(
                 "audio.mp3",
@@ -132,8 +132,8 @@ class TranscribeSlicesTest(unittest.TestCase):
         from modules.vad import optimize_asmr_segments
         slices = optimize_asmr_segments([SpeechRegion(10, 15)])
         adapter = _FakeAdapter(default=ASRResult("こんにちは", 5.8, "ja", [ASRSegment("こんにちは", .4, 5.4)]))
-        with mock.patch("modules.asr_engine.create_asr", return_value=adapter), \
-             mock.patch("modules.asr_engine.extract_ranges", return_value=[_chunk(0, 9.6, 15.4, 'padded.wav')]) as extract, \
+        with mock.patch("modules.asr.slice_engine.create_asr", return_value=adapter), \
+             mock.patch("modules.asr.slice_engine.extract_ranges", return_value=[_chunk(0, 9.6, 15.4, 'padded.wav')]) as extract, \
              tempfile.TemporaryDirectory() as directory:
             blocks = transcribe_slices('audio.wav', slices=slices, output_dir=directory)
         self.assertEqual(extract.call_args.args[1], [(9.6, 15.4)])
@@ -142,7 +142,7 @@ class TranscribeSlicesTest(unittest.TestCase):
 
     def test_padding_overlap_does_not_shift_next_speech_start(self):
         from modules.vad import optimize_asmr_segments
-        from modules.asr_engine import _group_sentences_into_slices
+        from modules.asr.slice_engine import _group_sentences_into_slices
         # Keep two slices explicitly so this tests padding, not merge policy.
         slices = optimize_asmr_segments(
             [SpeechRegion(0, 5), SpeechRegion(5.2, 10.2)], target_max_sec=5.0,
@@ -153,16 +153,79 @@ class TranscribeSlicesTest(unittest.TestCase):
 
     def test_long_windows_remove_context_before_resolving_overlap(self):
         from modules.vad import optimize_asmr_segments
-        from modules.asr_engine import _collapse_overlapping_slices
+        from modules.asr.slice_engine import _collapse_overlapping_slices
         slices = optimize_asmr_segments([SpeechRegion(0, 40)])
         collapsed = _collapse_overlapping_slices(slices)
-        self.assertEqual([(r.start, r.end) for r in collapsed], [(0, 20), (20, 39), (39, 40)])
+        self.assertEqual([(r.start, r.end) for r in collapsed], [(0, 20), (20, 40)])
         self.assertEqual(slices[0].end, 20.4)
+
+    def test_whole_chunk_asr_with_small_gap_keeps_own_slice_and_bounds(self):
+        # Gap is 30ms (< 400ms padding). Untimestamped engines emit [0, chunk_dur].
+        # Each chunk must stay anchored to its own unpadded speech bounds.
+        from modules.vad import optimize_asmr_segments
+        slices = optimize_asmr_segments(
+            [SpeechRegion(47.74, 52.74), SpeechRegion(52.77, 77.77)],
+            target_max_sec=25.0, max_sec=25.0, max_merge_gap_sec=0.0, padding_sec=0.4,
+        )
+        chunks = [
+            _chunk(0, slices[0].start, slices[0].end, "c0.wav"),
+            _chunk(1, slices[1].start, slices[1].end, "c1.wav"),
+        ]
+        dur0 = slices[0].end - slices[0].start
+        dur1 = slices[1].end - slices[1].start
+        adapter = _FakeAdapter(by_path={
+            "c0.wav": ASRResult("最初の台詞", dur0, "ja", [ASRSegment("最初の台詞", 0.0, dur0)]),
+            "c1.wav": ASRResult("次の長い台詞", dur1, "ja", [ASRSegment("次の長い台詞", 0.0, dur1)]),
+        })
+        blocks = self._run(slices, chunks, adapter, {"api_key": "k"})
+        self.assertEqual(
+            [(b.start_ms, b.end_ms, b.text) for b in blocks],
+            [(47740, 52740, "最初の台詞"), (52770, 77770, "次の長い台詞")],
+        )
+
+    def test_whole_chunk_asr_with_zero_gap_keeps_both_slices(self):
+        from modules.vad import optimize_asmr_segments
+        slices = optimize_asmr_segments(
+            [SpeechRegion(2.74, 27.74), SpeechRegion(27.74, 47.74)],
+            target_max_sec=25.0, max_sec=25.0, max_merge_gap_sec=0.0, padding_sec=0.4,
+        )
+        chunks = [
+            _chunk(0, slices[0].start, slices[0].end, "c0.wav"),
+            _chunk(1, slices[1].start, slices[1].end, "c1.wav"),
+        ]
+        dur0 = slices[0].end - slices[0].start
+        dur1 = slices[1].end - slices[1].start
+        adapter = _FakeAdapter(by_path={
+            "c0.wav": ASRResult("前半", dur0, "ja", [ASRSegment("前半", 0.0, dur0)]),
+            "c1.wav": ASRResult("後半", dur1, "ja", [ASRSegment("後半", 0.0, dur1)]),
+        })
+        blocks = self._run(slices, chunks, adapter, {"api_key": "k"})
+        self.assertEqual(
+            [(b.start_ms, b.end_ms, b.text) for b in blocks],
+            [(2740, 27740, "前半"), (27740, 47740, "後半")],
+        )
+
+    def test_timestamped_padding_bleed_assigns_by_max_overlap(self):
+        from modules.asr.slice_engine import _group_sentences_into_slices
+        from modules.vad import optimize_asmr_segments
+        slices = optimize_asmr_segments(
+            [SpeechRegion(47.74, 52.74), SpeechRegion(52.77, 77.77)],
+            target_max_sec=25.0, max_sec=25.0, max_merge_gap_sec=0.0, padding_sec=0.4,
+        )
+        sentences = [
+            ASRSegment("語尾", 52.37, 52.70),      # 0.33s in slice 0, 0s in slice 1
+            ASRSegment("本命文", 52.47, 54.17),    # 0.27s in slice 0, 1.40s in slice 1
+        ]
+        blocks = _group_sentences_into_slices(sentences, slices)
+        self.assertEqual(
+            [(b.start_ms, b.end_ms, b.text) for b in blocks],
+            [(47740, 52740, "語尾"), (52770, 77770, "本命文")],
+        )
 
     def test_beta_uses_same_unpadded_asr_output(self):
         from dataclasses import replace
         from modules.vad.analysis import analyze_regions
-        from modules.asr_engine import _group_sentences_into_slices
+        from modules.asr.slice_engine import _group_sentences_into_slices
         slices, analysis = analyze_regions([SpeechRegion(10, 15)], {})
         slices = [replace(slices[0], asr_slice=analysis.slices[0])]
         blocks = _group_sentences_into_slices([ASRSegment('日本語', 10, 15)], slices)
@@ -175,12 +238,12 @@ class TranscribeSlicesTest(unittest.TestCase):
             tmp = tempfile.TemporaryDirectory()
             self.addCleanup(tmp.cleanup)
             outdir = tmp.name
-        with mock.patch("modules.asr_engine.create_asr", return_value=adapter), \
-             mock.patch("modules.asr_engine.extract_ranges", return_value=chunks), \
-             mock.patch("modules.asr_engine.print_progress", return_value=None):
+        with mock.patch("modules.asr.slice_engine.create_asr", return_value=adapter), \
+             mock.patch("modules.asr.slice_engine.extract_ranges", return_value=chunks), \
+             mock.patch("modules.asr.slice_engine.print_progress", return_value=None):
             blocks = transcribe_slices(
                 "audio.mp3", "fish-asr", asr_kwargs or {},
-                outdir, slices, max_workers=2, **extra
+                outdir, slices, max_workers=2, artifacts_dir=outdir, **extra
             )
         return blocks
 
@@ -339,7 +402,7 @@ class TranscribeSlicesTest(unittest.TestCase):
         # retry (with the semaphore released) must exhaust and then succeed.
         adapter = _Flaky429Adapter(fails=2)
         chunks = [_chunk(0, 0.0, 15.0, "c0.wav")]
-        with mock.patch("modules.asr_engine.asyncio.sleep", side_effect=self._noop_sleep):
+        with mock.patch("modules.asr.slice_engine.asyncio.sleep", side_effect=self._noop_sleep):
             blocks = self._run([SpeechRegion(0.0, 15.0)], chunks, adapter, {"api_key": "k"})
         self.assertEqual(adapter.calls, 3)
         self.assertEqual(len(blocks), 1)
@@ -349,7 +412,7 @@ class TranscribeSlicesTest(unittest.TestCase):
     def test_429_exhausted_fails_fast(self):
         adapter = _Flaky429Adapter(fails=10)
         chunks = [_chunk(0, 0.0, 15.0, "c0.wav")]
-        with mock.patch("modules.asr_engine.asyncio.sleep", side_effect=self._noop_sleep):
+        with mock.patch("modules.asr.slice_engine.asyncio.sleep", side_effect=self._noop_sleep):
             with self.assertRaises(PipelineError):
                 self._run([SpeechRegion(0.0, 15.0)], chunks, adapter, {"api_key": "k"})
         self.assertEqual(adapter.calls, 3)  # initial + 2 extra tries
@@ -363,10 +426,10 @@ class TranscribeSlicesTest(unittest.TestCase):
         })
         slices = [SpeechRegion(0.0, 6.0), SpeechRegion(10.0, 15.0)]
         chunks = [_chunk(0, 0.0, 6.0, "c0.wav"), _chunk(1, 10.0, 15.0, "c1.wav")]
-        with mock.patch("modules.asr_engine.extract_ranges",
+        with mock.patch("modules.asr.slice_engine.extract_ranges",
                         return_value=chunks) as er, \
-             mock.patch("modules.asr_engine.create_asr", return_value=adapter), \
-             mock.patch("modules.asr_engine.print_progress", return_value=None):
+             mock.patch("modules.asr.slice_engine.create_asr", return_value=adapter), \
+             mock.patch("modules.asr.slice_engine.print_progress", return_value=None):
             blocks = transcribe_slices(
                 "audio.mp3", "fish-asr", {"api_key": "k"}, "out",
                 slices, max_workers=2,

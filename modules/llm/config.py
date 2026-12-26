@@ -30,14 +30,19 @@ class LLMConnectionConfig:
 @dataclass
 class LLMConfig(LLMConnectionConfig):
     batch_size: int = 80
-    tts_backend: str = ''
-    tts_model: str = ''
     optimize_enabled: bool = True
+    translate_enabled: bool = True
+    translation_prompt: str = ''
+    max_concurrent: int = 4
 
     def __post_init__(self):
         super().__post_init__()
         if type(self.batch_size) is not int or self.batch_size <= 0:
             raise ValueError('LLM batch size must be a positive integer')
+        if not isinstance(self.translation_prompt, str):
+            raise ValueError('LLM translation_prompt must be a string')
+        if type(self.max_concurrent) is not int or self.max_concurrent <= 0:
+            raise ValueError('LLM max_concurrent must be a positive integer')
 
     def connection(self) -> LLMConnectionConfig:
         return LLMConnectionConfig(**{field.name: getattr(self, field.name)

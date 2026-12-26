@@ -1,5 +1,5 @@
 from io import StringIO
-from modules.storage import read_text, read_json, contains, address
+from modules.storage import read_text, read_json, contains
 """Tests for modules.vad.engine — create_vad fallback + FSMNVAD wiring + io.
 
 Run from the project root:  python -m unittest tests.test_vad_engine
@@ -26,7 +26,7 @@ from modules.vad.engine import (
     _load_native_vad,
     create_vad,
 )
-from modules.pipeline import write_vad_output
+from modules.vad.artifacts import write_vad_output
 from modules.vad.models import SpeechRegion
 from modules.error import VADUnavailableError
 
@@ -140,7 +140,7 @@ class CreateVadWiringTest(unittest.TestCase):
         with mock.patch("modules.vad.engine._load_native_vad", return_value=fake):
             vad = create_vad({"enabled": True})
         self.assertEqual(vad.max_end_silence_time, 1500)
-        self.assertEqual(vad.max_single_segment_time, 25000)
+        self.assertEqual(vad.max_single_segment_time, 60000)
 
 
 class WriteVadOutputTest(unittest.TestCase):

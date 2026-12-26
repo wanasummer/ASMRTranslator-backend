@@ -35,6 +35,7 @@ from ..io import open_write
 
 from .base import TTSAdapter
 from .models import VoiceInfo
+from .provider import AvailabilityResult, TTSProviderSpec, config_text
 
 
 _SYNTHESIS_ORIGIN = "https://api.msedgeservices.com"
@@ -303,3 +304,41 @@ class EdgeTTSAdapter(TTSAdapter):
                       language="zh-CN")
             for vid, desc in self._KNOWN_VOICES.items()
         ]
+
+
+DEFAULT_VOICE_MAP: dict[str, str] = {
+    "default": "zh-CN-XiaoxiaoNeural",
+    "遥": "zh-CN-XiaoyiNeural",
+    "瑠衣": "zh-CN-XiaoxiaoNeural",
+    "female": "zh-CN-XiaoyiNeural",
+}
+
+
+def evaluate_availability(_config, _plugins) -> AvailabilityResult:
+    """Edge TTS is built in and available without external keys or plugins."""
+    return True, "builtin", []
+
+
+async def check_connection_config(config, **_ignored) -> None:
+    """Verify Microsoft Edge TTS voice catalog reachability and optional voice ID."""
+    voices = await async_operation(
+        "https://speech.platform.bing.com",
+        lambda connection: edge_tts.list_voices(**connection.request_options),
+    )
+    selected = config_text(config, "edge_voice")
+    if selected and not any(voice.get("ShortName") == selected for voice in voices):
+        raise TTSError("Edge TTS 中不存在所选音色")
+
+
+TTS_PROVIDER_SPEC = TTSProviderSpec(
+    id="edge-tts",
+    label="Edge TTS",
+    kind="builtin",
+    adapter_cls=EdgeTTSAdapter,
+    requires_verification=False,
+    supports_voice_catalog=True,
+    default_voice_map=DEFAULT_VOICE_MAP,
+    concurrency_cap=8,
+    evaluate_availability=evaluate_availability,
+    check_connection=check_connection_config,
+)

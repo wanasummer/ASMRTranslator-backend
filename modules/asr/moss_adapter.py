@@ -5,16 +5,29 @@ import asyncio
 from dataclasses import dataclass, replace
 import math
 import re
-from typing import Sequence
+from typing import Any, Mapping, Sequence
 
-from ..analysis_plugins import AnalysisPluginClient, AnalysisPluginError
+import httpx
+
+from ..analysis_plugins import AnalysisPluginClient, AnalysisPluginError, validate_endpoint
 from ..error import ASRError
+from ..network import async_client
 from ..vtt_parser import VTTBlock
 from ..vad.contracts import AsrSlice
 from ..vad.models import SpeechRegion
 from ..subtitle_timeline import calibrate_final_subtitle_end, SubtitleTimelineError
 from .base import ASRAdapter
 from .models import ASRResult
+from .provider import (
+    ASRProviderSpec,
+    AvailabilityResult,
+    build_http_endpoint,
+    config_port,
+    config_text,
+    has_ready_plugin,
+    has_valid_port,
+    raise_for_probe_status,
+)
 
 
 @dataclass(frozen=True)
@@ -25,7 +38,6 @@ class MossDocumentResult:
     timeline_source: str = "model"
     raw_response: dict | None = None
     preserve_source_timeline: bool = True
-    japanese_cleanup_required: bool = False
 
 
 def _owns(parent: AsrSlice | None, time_ms: float) -> bool:
@@ -185,3 +197,50 @@ class MossASRAdapter(ASRAdapter):
         except SubtitleTimelineError as exc:
             raise ASRError(f"MOSS 字幕时间轴无效：{exc}") from exc
         return MossDocumentResult("ja", list(calibrated.blocks), raw_response=body)
+
+
+def evaluate_availability(config: Mapping[str, Any], plugins: Sequence[Mapping[str, Any]]) -> AvailabilityResult:
+    """Recognize MOSS from local plugin discovery or explicit endpoint config."""
+    if has_ready_plugin(plugins, "moss-transcribe-diarize/1"):
+        return True, "plugin", []
+    if (
+        config_text(config, "asr_engine") == "moss-transcribe-diarize"
+        and bool(config_text(config, "asr_base_url"))
+        and has_valid_port(config, "asr_port")
+    ):
+        return True, "config", []
+    return False, "none", ["未识别到 MOSS 插件或服务地址"]
+
+
+async def check_connection_config(config: Mapping[str, Any], *, client_ctx=async_client) -> None:
+    """Probe a MOSS Transcribe Diarize endpoint and verify identity/readiness."""
+    try:
+        endpoint = validate_endpoint(
+            build_http_endpoint(config_text(config, "asr_base_url"), config_port(config, "asr_port"))
+        )
+    except (AnalysisPluginError, ValueError) as exc:
+        raise ASRError(str(exc)) from exc
+    async with client_ctx(client_factory=httpx.AsyncClient, timeout=120.0) as client:
+        response = await client.get(endpoint + "/health")
+    raise_for_probe_status(response, "MOSS")
+    payload = response.json()
+    if (
+        payload.get("service") != "moss-transcribe-diarize"
+        or payload.get("api_version") != "moss-transcribe-diarize/1"
+        or payload.get("status") != "ok"
+        or payload.get("ready") is not True
+    ):
+        raise ASRError("MOSS 服务身份不匹配或模型尚未就绪")
+
+
+ASR_PROVIDER_SPEC = ASRProviderSpec(
+    id="moss-transcribe-diarize",
+    label="MOSS Transcribe Diarize",
+    kind="plugin",
+    adapter_cls=MossASRAdapter,
+    requires_verification=True,
+    supports_asr_boost=False,
+    plugin_api_version="moss-transcribe-diarize/1",
+    evaluate_availability=evaluate_availability,
+    check_connection=check_connection_config,
+)

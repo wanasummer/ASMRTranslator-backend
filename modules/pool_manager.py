@@ -9,6 +9,8 @@ from __future__ import annotations
 import ctypes
 import os
 
+from .tts.consumer import get_tts_concurrency_cap
+
 
 def cpu_count() -> int:
     """Return the number of logical processors available to this process."""
@@ -94,16 +96,11 @@ class PoolConfig:
         auto_build = max(1, min(cpu_budget, memory_budget) // active_pipelines)
         self.build_workers = _positive(build_workers) or auto_build
 
-        backend_caps = {
-            "indextts-2.5": 1,
-            "fish-audio": 6,
-            "minimax-tts": 8,
-            "edge-tts": 8,
-        }
-        auto_tts = max(1, backend_caps.get(tts_backend, 6) // active_pipelines)
+        spec_cap = get_tts_concurrency_cap(tts_backend)
+        auto_tts = max(1, (spec_cap if spec_cap is not None else 6) // active_pipelines)
         requested_tts = _positive(tts_concurrency)
         self.tts_concurrency = min(
-            requested_tts or auto_tts, backend_caps.get(tts_backend, 8)
+            requested_tts or auto_tts, spec_cap if spec_cap is not None else 8
         )
 
         self.chunk_workers = 1

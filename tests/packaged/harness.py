@@ -28,8 +28,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 
-from mutagen import id3
-
 MODELS_ROOT = Path(__file__).resolve().parent.parent.parent
 REPO_ROOT = MODELS_ROOT.parent
 
@@ -250,7 +248,50 @@ class CleanRoomStubServer:
         reply = "前辈，今天我们一起回家吧，别想逃走哦。"
         if "只回复：好" in usr_msg:
             reply = "好"
-        elif "剧情" in sys_msg or "摘要" in sys_msg:
+        elif usr_msg.startswith("{") and "【多引擎校对与边界规则（固定规则）】" in sys_msg:
+            try:
+                chunk_obj = json.loads(usr_msg)
+            except Exception:
+                chunk_obj = {}
+            chunk_items = chunk_obj.get("items") if isinstance(chunk_obj, dict) else None
+            script_candidates = chunk_obj.get("scriptCandidates") if isinstance(chunk_obj, dict) else None
+            first_script = (
+                int(next(iter(script_candidates)))
+                if isinstance(script_candidates, dict) and script_candidates
+                else None
+            )
+            out_items = []
+            for item in chunk_items or []:
+                if not isinstance(item, dict):
+                    continue
+                idx = int(item.get("index", 0))
+                sentence = (
+                    "前辈，今天我们一起回家吧，外面已经没人了哦。"
+                    if idx % 2 == 0
+                    else "您已经逃不掉了呢，乖乖留下来陪我聊天吧。"
+                )
+                entry: dict[str, Any] = {
+                    "index": idx,
+                    "action": "keep",
+                    "sentences": [sentence],
+                }
+                if first_script is not None:
+                    entry["scriptLine"] = first_script
+                out_items.append(entry)
+            reply = json.dumps({"items": out_items}, ensure_ascii=False)
+        elif usr_msg.startswith("{") and "【单片段边界与内容归属（固定规则）】" in sys_msg:
+            try:
+                seg_obj = json.loads(usr_msg)
+                idx = int(seg_obj.get("index", 0)) if isinstance(seg_obj, dict) else 0
+            except Exception:
+                idx = 0
+            sentence = (
+                "前辈，今天我们一起回家吧，外面已经没人了哦。"
+                if idx % 2 == 0
+                else "您已经逃不掉了呢，乖乖留下来陪我聊天吧。"
+            )
+            reply = json.dumps({"action": "keep", "sentences": [sentence]}, ensure_ascii=False)
+        elif "ASMR 剧情分析助手" in sys_msg:
             reply = "剧情摘要：放学后在社团教室里，后辈与前辈进行日常对话。"
         elif usr_msg.startswith("["):
             try:
@@ -514,26 +555,18 @@ class PackagedSidecarTestCase(unittest.TestCase):
                 "44100",
                 "-b:a",
                 "192k",
+                "-metadata",
+                "title=01導入",
+                "-metadata",
+                "artist=テスト声優一/テスト声優二",
+                "-metadata",
+                "album=RJ01689510",
                 str(source_mp3),
             ],
             check=True,
             capture_output=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        tags = id3.ID3()
-        tags.add(id3.TIT2(encoding=3, text=["01導入"]))
-        tags.add(id3.TPE1(encoding=3, text=["テスト声優一", "テスト声優二"]))
-        tags.add(id3.TALB(encoding=3, text=["RJ01689510"]))
-        tags.add(
-            id3.APIC(
-                encoding=3,
-                mime="image/png",
-                type=3,
-                desc="Cover",
-                data=b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR",
-            )
-        )
-        tags.save(source_mp3)
 
         source_lrc = project_dir / f"{track_stem}.lrc"
         lrc_text = (

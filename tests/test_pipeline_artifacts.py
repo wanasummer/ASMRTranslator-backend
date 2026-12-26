@@ -1,60 +1,65 @@
 from pathlib import Path
 import tempfile
 import unittest
-from modules.pipeline import _clean_previous_run, _load_cached_asr
-from modules.task_cache import SqliteResultCache
-from modules.storage import initialize_project, save_text, contains, document_digest, DatabaseLog, read_log
+
+from modules.asr.artifacts import load_cached_asr, save_cached_asr
+from modules.storage import initialize_project, save_text
+from modules.task_cache import FileResultCache
 
 
-class PipelineArtifactCleanupTest(unittest.TestCase):
-    def test_whole_asr_cache_requires_matching_input_and_intact_artifact(self):
-        with tempfile.TemporaryDirectory() as directory:
+class PipelineArtifactCacheTest(unittest.TestCase):
+    def test_whole_asr_cache_works_with_file_cache_and_verifies_digest(self):
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as cache_dir:
             initialize_project(directory)
-            path = Path(directory) / 'asr_subtitles/cleaned.vtt'
-            save_text(path, 'WEBVTT\n\n1\n00:00:00.000 --> 00:00:01.000\nテスト\n')
-            cache = SqliteResultCache(directory, 'asr_stage_results')
-            cache.save('matching', {'sha256':document_digest(path)})
-            self.assertIsNotNone(_load_cached_asr(directory, {}, 'matching'))
-            self.assertIsNone(_load_cached_asr(directory, {}, 'changed-settings'))
-            save_text(path, 'modified')
-            self.assertIsNone(_load_cached_asr(directory, {}, 'matching'))
+            path = Path(directory) / "asr_subtitles/raw.vtt"
+            vtt = "WEBVTT\n\n1\n00:00:00.000 --> 00:00:01.000\nテスト\n"
+            save_text(path, vtt)
+            save_cached_asr(
+                directory,
+                "matching",
+                filename="raw.vtt",
+                preserve_source_timeline=False,
+                detect_summary=None,
+                coarse_slices=[],
+                blocks=[],
+                cache_dir=cache_dir,
+            )
+            loaded = load_cached_asr(directory, {}, "matching", cache_dir=cache_dir)
+            self.assertIsNotNone(loaded)
+            self.assertEqual(loaded[0][0].text, "テスト")
+            self.assertIsNone(load_cached_asr(directory, {}, "changed-settings", cache_dir=cache_dir))
 
-    def test_repeat_run_preserves_logs_and_cache_but_invalidates_published_documents(self):
-        with tempfile.TemporaryDirectory() as directory:
-            initialize_project(directory)
-            with DatabaseLog(Path(directory) / 'pipeline.log') as log:
-                log.write('previous attempt\n')
-                reference = log.name
-            save_text(Path(directory) / 'asr_subtitles/cleaned.vtt', 'cache')
-            save_text(Path(directory) / 'llm_subtitles/final.vtt', 'old final')
-            audio = Path(directory) / 'output.mp3'
-            audio.write_bytes(b'audio')
-            self.assertEqual(_clean_previous_run(directory), 1)
-            self.assertEqual(read_log(reference), 'previous attempt\n')
-            self.assertTrue(contains(Path(directory) / 'asr_subtitles/cleaned.vtt'))
-            self.assertFalse(contains(Path(directory) / 'llm_subtitles/final.vtt'))
-            self.assertFalse(audio.exists())
+            # Tampering cached VTT text invalidates the digest check.
+            cache = FileResultCache(cache_dir, "asr_stage_results")
+            record = cache.load("matching")
+            record["vtt_text"] = "modified"
+            cache.save("matching", record)
+            self.assertIsNone(load_cached_asr(directory, {}, "matching", cache_dir=cache_dir))
 
-    def test_repeat_run_drops_previous_voice_assets_and_tempo_records(self):
-        with tempfile.TemporaryDirectory() as directory:
-            initialize_project(directory)
-            tts = Path(directory) / 'chunk_0/02_tts'
-            tts.mkdir(parents=True)
-            voice, raw = tts / 'voice_0003.wav', tts / 'tts_0003.mp3'
-            voice.write_bytes(b'voice')
-            raw.write_bytes(b'raw')
-            save_text(tts / 'tts_tempo_0003.json', '{"rate": 1.2}')
-            self.assertEqual(_clean_previous_run(directory), 1)
-            self.assertFalse(voice.exists())
-            self.assertTrue(raw.exists())
-            self.assertFalse(contains(tts / 'tts_tempo_0003.json'))
+    def test_asr_cache_works_without_on_disk_asr_subtitles_dir(self):
+        from modules.vtt_parser import VTTBlock
 
-    def test_language_specific_stage_boundaries_are_loaded_without_subtitle_files(self):
-        for language, name, text in [('ja','cleaned.vtt','テスト'),('zh','raw.vtt','测试')]:
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as cache_dir:
+            save_cached_asr(
+                directory,
+                "key-1",
+                filename="raw.vtt",
+                preserve_source_timeline=True,
+                detect_summary=None,
+                coarse_slices=[],
+                blocks=[VTTBlock(0, 0, 1000, "こんにちは")],
+                cache_dir=cache_dir,
+            )
+            self.assertFalse((Path(directory) / "asr_subtitles").exists())
+            loaded = load_cached_asr(directory, {}, "key-1", cache_dir=cache_dir)
+            self.assertIsNotNone(loaded)
+            self.assertEqual(loaded[0][0].text, "こんにちは")
+
+    def test_language_specific_stage_boundaries_are_loaded_from_disk_when_no_key(self):
+        for language, name, text in [("ja", "raw.vtt", "テスト"), ("zh", "raw.vtt", "测试")]:
             with self.subTest(language=language), tempfile.TemporaryDirectory() as directory:
                 initialize_project(directory)
-                path = Path(directory) / 'asr_subtitles' / name
-                save_text(path, f'WEBVTT\n\n1\n00:00:00.000 --> 00:00:01.000\n{text}\n')
-                blocks, detected, _ = _load_cached_asr(directory, {'output_language':language})
-                self.assertEqual((detected,blocks[0].text), (language,text))
-                self.assertFalse(path.exists())
+                path = Path(directory) / "asr_subtitles" / name
+                save_text(path, f"WEBVTT\n\n1\n00:00:00.000 --> 00:00:01.000\n{text}\n")
+                blocks, detected, _ = load_cached_asr(directory, {"output_language": language})
+                self.assertEqual((detected, blocks[0].text), (language, text))

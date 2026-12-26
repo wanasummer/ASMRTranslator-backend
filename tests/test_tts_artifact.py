@@ -1,8 +1,8 @@
-"""Tests for modules.tts_artifact (pure-numpy TTS artifact detector).
+"""Tests for modules.tts.artifact_check (pure-numpy TTS artifact detector).
 
 Run from the project root:  python -m unittest tests.test_tts_artifact
 Offline — synthetic WAVs are written with the stdlib `wave` module and decoded
-through pydub (same as the pipeline), so ffmpeg must be reachable (the bundled
+through ffmpeg (same as the pipeline), so ffmpeg must be reachable (the bundled
 ffmpeg_bin is used by the other pipeline tests too).
 """
 
@@ -19,7 +19,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from modules.tts_artifact import detect_tts_artifact, _yin_frames
+from modules.tts.artifact_check import detect_tts_artifact, _yin_frames
 
 SR = 24000
 

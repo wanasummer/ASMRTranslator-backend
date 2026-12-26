@@ -14,12 +14,12 @@ from modules.detect.atom_detectors import ASMRVadAtomDetector, atom_detector_for
 from modules.detect.contracts import DetectConfig, DetectError
 from modules.detect.factory import create_detect_stage, detect_cache_signature
 from modules.error import PipelineError
-from modules.pipeline import _run_vad_stage, run_pipeline
+from modules.pipeline import run_pipeline
 from modules.vad.asmr_policy import ASMRVadPolicy
 from modules.vad.contracts import AsrSlice
 from modules.vad.engine import create_vad, resolve_vad_config
 from modules.vad.plugin import ASMRPluginVAD
-from modules.vad.stage import run_analysis_stage
+from modules.vad.stage import run_analysis_stage, run_vad_stage
 from modules.vtt_parser import VTTBlock
 
 
@@ -129,7 +129,6 @@ class ASMRVadAdapterTests(unittest.TestCase):
                 client = Mock(request=Mock(side_effect=local_response))
                 stack.enter_context(patch("modules.vad.plugin.LocalVADClient", return_value=client))
                 stack.enter_context(patch("modules.vad.engine._load_native_vad", side_effect=AssertionError("FSMN")))
-                stack.enter_context(patch("modules.pipeline.get_audio_duration", return_value=1))
                 stack.enter_context(patch("modules.vad.stage.get_audio_duration", return_value=1))
                 config = {"backend": "asmr-vad", "threshold": .25}
                 if analyzed:
@@ -137,7 +136,7 @@ class ASMRVadAdapterTests(unittest.TestCase):
                     self.assertEqual(analysis.initial_regions[0].threshold_ms, 600)
                     self.assertEqual(slices[0].asr_slice, analysis.slices[0])
                 else:
-                    slices = _run_vad_stage("source.wav", config, directory)
+                    slices = run_vad_stage("source.wav", config, directory)
                 self.assertTrue(slices)
                 self.assertEqual(client.request.call_args.args[2]["min_silence_ms"], 600)
 
@@ -150,8 +149,8 @@ class ASMRVadAdapterTests(unittest.TestCase):
             analysis = stack.enter_context(patch("modules.vad.stage.run_analysis_stage",
                 return_value=([SimpleNamespace(start=.1, end=.9)], None)))
             stack.enter_context(patch("modules.asr.create_asr", return_value=object()))
-            stack.enter_context(patch("modules.asr_engine.transcribe_slices", return_value=[block]))
-            stack.enter_context(patch("modules.pipeline._load_cached_asr", return_value=None))
+            stack.enter_context(patch("modules.asr.slice_engine.transcribe_slices", return_value=[block]))
+            stack.enter_context(patch("modules.asr.artifacts.load_cached_asr_with_meta", return_value=None))
             with redirect_stdout(StringIO()), self.assertRaises(PipelineError):
                 run_pipeline("source.wav", "", directory, vad_backend="asmr-vad", vad_threshold=.25,
                              asr_kwargs={"language": "ja"}, detect_enabled=True)

@@ -26,6 +26,7 @@ from .models import VoiceInfo
 from .plugin_contract import AudioAsset, TTSSynthesisRequest, TTSSynthesisResult
 from .plugin_manifest import load_manifest, map_audio_parameters, public_parameters, resolve_parameters, secret_values, validate_manifest
 from .plugin_writer import write_plugin_result
+from .provider import AvailabilityResult, TTSProviderSpec, config_text, has_ready_plugin
 
 
 @dataclass(frozen=True)
@@ -273,3 +274,54 @@ class CommonTTSAdapter(TTSAdapter):
                     stop.set()
                     if poll is not None:
                         await poll
+
+
+DEFAULT_VOICE_MAP: dict[str, str] = {"default": ""}
+
+
+def evaluate_availability(config, plugins) -> AvailabilityResult:
+    """Recognize common TTS from local `common-tts/1` plugins or saved server config."""
+    if has_ready_plugin(plugins, "common-tts/1"):
+        return True, "plugin", []
+    manifest = config.get("common_tts_manifest")
+    manifest_id = str(manifest.get("id") or "").strip() if isinstance(manifest, dict) else ""
+    base_url = config_text(config, "common_tts_base_url")
+    if manifest_id and base_url:
+        return True, "config", []
+    missing: list[str] = []
+    if not manifest_id:
+        missing.append("未选择通用 TTS 插件描述")
+    if not base_url:
+        missing.append("通用 TTS 服务地址未配置")
+    return False, "none", missing
+
+
+async def check_connection_config(config, **_ignored) -> None:
+    """Validate common TTS plugin configuration, fixed files, and `/health`."""
+    probe_only = bool(config.get("probe_only", False))
+    adapter = CommonTTSAdapter(
+        manifest=config.get("common_tts_manifest", {}),
+        base_url=config_text(config, "common_tts_base_url"),
+        api_key=config_text(config, "common_tts_api_key"),
+        parameters=config.get("common_tts_parameters", {}),
+        validate_parameters=not probe_only,
+    )
+    if not probe_only:
+        adapter.validate_reference_assets()
+    await adapter.health()
+
+
+TTS_PROVIDER_SPEC = TTSProviderSpec(
+    id="common-tts",
+    label="通用 TTS 插件",
+    kind="plugin",
+    adapter_cls=CommonTTSAdapter,
+    requires_verification=True,
+    supports_voice_catalog=False,
+    default_voice_map=DEFAULT_VOICE_MAP,
+    concurrency_cap=6,
+    plugin_api_version="common-tts/1",
+    prepare_text_for_adapter=CommonTTSAdapter.prepare_text,
+    evaluate_availability=evaluate_availability,
+    check_connection=check_connection_config,
+)

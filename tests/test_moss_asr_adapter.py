@@ -1,4 +1,4 @@
-from modules.storage import initialize_project, read_text, read_bytes, read_json, save_text, save_json, contains, address
+from modules.storage import initialize_project, read_text, read_bytes, read_json, save_text, save_json, contains
 from tests.llm_support import subtitle_stage_factory
 import unittest
 from dataclasses import replace
@@ -46,7 +46,6 @@ class MossAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.blocks[1].start_ms, 10600)
         self.assertEqual(result.blocks[1].end_ms, 10900)
         self.assertEqual(result.blocks[1].asr_slice, parent)
-        self.assertFalse(result.japanese_cleanup_required)
         self.assertEqual((region.start, region.end), (10, 11))
 
     async def test_crops_restore_times_and_scope_speakers_without_mutating_responses(self):
@@ -193,17 +192,16 @@ class MossPipelineTests(unittest.TestCase):
             with patch("modules.asr.create_asr", return_value=MossASRAdapter(client=asr_client)), \
                     patch("modules.vad.stage.run_analysis_stage", return_value=([SpeechRegion(10, 14)], None)), \
                     patch("modules.detect.create_detect_stage", return_value=stage) as factory, \
-                    patch("modules.pipeline._create_japanese_cleaner_with_fallback") as cleaner, \
                     patch("modules.subtitle_processing.create_subtitle_stage", side_effect=subtitle_stage_factory(translate)), \
                     redirect_stdout(StringIO()):
                 for _ in range(2):
                     run_pipeline(str(source), "", str(output), tts_backend="subtitles-only",
                         asr_backend="moss-transcribe-diarize", asr_kwargs={"endpoint": "http://plugin"},
-                        detect_enabled=True, sentence_aligner="moss-native", llm_kwargs={"provider": "test"})
+                        detect_enabled=True, sentence_aligner="moss-native", llm_kwargs={"provider": "test"},
+                        cache_dir=str(output / "cache"), artifacts_dir=str(output))
             self.assertIn("こんにちは。はい。", read_text(output / "asr_subtitles/raw.vtt"))
             self.assertNotIn("こんにちは。はい。", read_text(output / "asr_subtitles/detected.vtt"))
             factory.assert_called_once()
-            cleaner.assert_not_called()
         expected = [("こんにちは。", 10000, 12000, "S01"), ("はい。", 12000, 14000, "S01")]
         self.assertEqual(received, [expected, expected])
         align_client.request.assert_called_once()
@@ -246,9 +244,8 @@ class MossPipelineTests(unittest.TestCase):
             source.write_bytes(b"fixture")
             output = Path(directory) / "work"
             with patch("modules.asr.create_asr", return_value=MossASRAdapter(client=client)), \
-                    patch("modules.pipeline._run_vad_stage", return_value=[SpeechRegion(10, 14)]), \
+                    patch("modules.vad.stage.run_vad_stage", return_value=[SpeechRegion(10, 14)]), \
                     patch("modules.detect.create_detect_stage") as detect, \
-                    patch("modules.pipeline._create_japanese_cleaner_with_fallback") as cleaner, \
                     patch("modules.subtitle_processing.create_subtitle_stage", side_effect=subtitle_stage_factory(translate)), \
                     redirect_stdout(StringIO()):
                 run_pipeline(str(source), "", str(output), tts_backend="subtitles-only",
@@ -256,7 +253,6 @@ class MossPipelineTests(unittest.TestCase):
                              detect_enabled=False, sentence_aligner="moss-native", llm_kwargs={"provider": "test"})
             self.assertFalse(contains(output / "asr_subtitles/detected.vtt"))
         detect.assert_not_called()
-        cleaner.assert_not_called()
         self.assertEqual(received, [("こんにちは。はい。", 10000, 14000)])
 
     def test_moss_accepts_all_detect_pipelines_and_generic_backends_reject_moss_native(self):
@@ -288,22 +284,21 @@ class MossPipelineTests(unittest.TestCase):
             output = Path(directory) / "work"
             with patch("modules.asr.create_asr", return_value=adapter), \
                     patch("modules.vad.stage.run_analysis_stage", return_value=([SpeechRegion(10, 11)], None)) as vad, \
-                    patch("modules.pipeline._create_japanese_cleaner_with_fallback") as cleaner, \
                     patch("modules.subtitle_processing.create_subtitle_stage", side_effect=subtitle_stage_factory(translate)), \
                     patch("modules.detect.create_detect_stage", wraps=create_detect_stage) as detect, redirect_stdout(StringIO()):
                 for _ in range(2):
                     result = run_pipeline(str(source), "", str(output), tts_backend="subtitles-only",
                         asr_backend="moss-transcribe-diarize", asr_kwargs={"endpoint": "http://plugin"},
-                        japanese_cleaner="regex-only", detect_enabled=True, sentence_aligner="moss-native",
-                        llm_kwargs={"provider": "test"})
-                    self.assertEqual([block.speaker for block in result["blocks"]], ["S01", "S02"])
-                    self.assertEqual(result["blocks"][0].start_ms, 10000)
-                    self.assertEqual(result["blocks"][0].asr_slice.id, "moss-slice-000001")
+                        detect_enabled=True, sentence_aligner="moss-native",
+                        llm_kwargs={"provider": "test"},
+                        cache_dir=str(output / "cache"), artifacts_dir=str(output))
+                    self.assertEqual([block["speaker"] for block in result["blocks"]], ["S01", "S02"])
+                    self.assertEqual(result["blocks"][0]["start_ms"], 10000)
+                    self.assertEqual(result["blocks"][0]["asr_slice"]["id"], "moss-slice-000001")
                     self.assertIn("S01：こんにちは。", read_text(result["final_vtt"]))
             vad.assert_called_once()
             detect.assert_called_once()
             self.assertEqual(detect.call_args.args[0].aligner, "moss-native")
-            cleaner.assert_not_called()
             client.request.assert_called_once()
             self.assertEqual(preserved, [True, True])
             raw = json.loads(read_text(output / "asr_subtitles/raw_response.json"))

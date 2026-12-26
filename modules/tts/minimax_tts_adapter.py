@@ -22,6 +22,7 @@ voice_map convention; a ``default_voice`` override (via tts_engine) wins.
 
 import asyncio
 import os
+import re
 import sys
 import threading
 import time
@@ -32,11 +33,27 @@ import httpx
 
 from ..network import NetworkPolicy, async_client
 
-from ..audio_splitter import get_audio_duration
+from ..ffmpeg import get_audio_duration
 from ..error import TTSError, _RetryableTTSError
 from ..io import open_write
+from ..text_normalization import strip_emotion_tags
 from .base import TTSAdapter
+from .minimax_voice_client import MiniMaxVoiceClient
 from .models import VoiceInfo
+from .provider import (
+    AvailabilityResult,
+    TTSProviderSpec,
+    bearer_headers,
+    config_text,
+    raise_for_probe_status,
+)
+
+# MiniMax 语气词标签（speech-2.6 等不支持，需剥离以免被朗读出来）
+_MINIMAX_VOICE_TAG_RE = re.compile(
+    r"\((?:laughs|chuckle|coughs|clear-throat|groans|breath|pant|inhale|"
+    r"exhale|gasps|sniffs|sighs|snorts|burps|lip-smacking|humming|hissing|"
+    r"emm|sneezes)\)"
+)
 
 # ---- Global request throttle ----------------------------------------------
 # MiniMax enforces a per-minute request cap (error 1002 "rate limit exceeded
@@ -204,6 +221,13 @@ class MiniMaxTTSAdapter(TTSAdapter):
     def name(self) -> str:
         return "minimax-tts"
 
+    def prepare_text(self, text: str) -> str:
+        """Keep parenthetical voice tags only on MiniMax 2.8 models."""
+        model = getattr(self, "_model", "") or ""
+        if model in ("speech-2.8-hd", "speech-2.8-turbo"):
+            return strip_emotion_tags(text)
+        return strip_emotion_tags(_MINIMAX_VOICE_TAG_RE.sub("", text))
+
     async def synthesize(
         self,
         text: str,
@@ -266,581 +290,99 @@ class MiniMaxTTSAdapter(TTSAdapter):
             f"MiniMax TTS failed after retries: {last_error}"
         ) from last_error
 
-    async def design_voice(self, prompt: str, preview_text: str,
-                           output_path: str, voice_id: Optional[str] = None,
-                           aigc_watermark: bool = False) -> str:
-        """Design a custom voice from a text description (POST /v1/voice_design).
+    _CLONE_AUDIO_EXTS = MiniMaxVoiceClient.CLONE_AUDIO_EXTS
+    _CLONE_MAX_BYTES = MiniMaxVoiceClient.CLONE_MAX_BYTES
+    _CLONE_MIN_SEC = MiniMaxVoiceClient.CLONE_MIN_SEC
+    _CLONE_MAX_SEC = MiniMaxVoiceClient.CLONE_MAX_SEC
+    _PROMPT_MAX_SEC = MiniMaxVoiceClient.PROMPT_MAX_SEC
+    _DEMO_MAX_BYTES = MiniMaxVoiceClient.DEMO_MAX_BYTES
 
-        Args:
-            prompt: 音色描述（文本描述想要的声音）。
-            preview_text: 试听音频文本（≤500 字符；试听合成按 2 元/万字符计费）。
-            output_path: Where to save the trial audio (hex-decoded, MP3).
-            voice_id: Optional custom voice_id; when omitted MiniMax generates
-                one and returns it. The returned id works directly in T2A
-                synthesis as ``voice_setting.voice_id``.
-            aigc_watermark: Whether to append an audio rhythm watermark to the
-                trial audio.
+    def _voice_client(self) -> MiniMaxVoiceClient:
+        return MiniMaxVoiceClient(
+            api_key=self._api_key,
+            network_policy=self._network_policy,
+            design_url=self._design_url,
+            upload_url=self._upload_url,
+            clone_url=self._clone_url,
+            voices_url=self._voices_url,
+            delete_voice_url=self._delete_voice_url,
+            known_voices=_KNOWN_VOICES,
+            max_retries=self._max_retries,
+            min_interval_sec=self._min_interval_sec,
+            throttle_fn=_global_throttle,
+            save_audio_fn=self._save_audio,
+            log_api_fn=self._log_api,
+            brief_text_fn=self._brief_text,
+            download_demo_fn=self._download_demo_audio,
+        )
 
-        Returns:
-            The generated ``voice_id``.
-        """
-        if not self._api_key:
-            raise TTSError(
-                "MINIMAX_API_KEY not set. Pass api_key= or set MINIMAX_API_KEY env var."
-            )
-        payload: dict = {
-            "prompt": prompt,
-            "preview_text": preview_text,
-            "aigc_watermark": aigc_watermark,
-        }
-        if voice_id:
-            payload["voice_id"] = voice_id
+    async def design_voice(
+        self,
+        prompt: str,
+        preview_text: str,
+        output_path: str,
+        voice_id: Optional[str] = None,
+        aigc_watermark: bool = False,
+    ) -> str:
+        """Design a custom voice from a text description (POST /v1/voice_design)."""
+        return await self._voice_client().design_voice(
+            prompt,
+            preview_text,
+            output_path,
+            voice_id=voice_id,
+            aigc_watermark=aigc_watermark,
+        )
 
-        self._log_api("voice_design 请求", voice_id=voice_id,
-                      prompt=self._brief_text(prompt),
-                      preview_text=self._brief_text(preview_text))
+    async def upload_voice_file(self, file_path: str, purpose: str = "voice_clone") -> int:
+        """Upload an audio file for voice cloning (POST /v1/files/upload)."""
+        return await self._voice_client().upload_voice_file(
+            file_path,
+            purpose=purpose,
+            duration_fn=get_audio_duration,
+        )
 
-        headers = {
-            "Authorization": f"Bearer {self._api_key}",
-            "Content-Type": "application/json",
-        }
-        if self._min_interval_sec > 0:
-            await asyncio.to_thread(_global_throttle, self._min_interval_sec)
-
-        last_error: Optional[Exception] = None
-        for attempt in range(self._max_retries):
-            try:
-                async with async_client(client_factory=httpx.AsyncClient, network_policy=self._network_policy, timeout=180.0) as client:
-                    response = await client.post(
-                        self._design_url, headers=headers, json=payload
-                    )
-                    if response.status_code == 429:
-                        raise _RetryableTTSError("MiniMax API rate limited (429)")
-                    if response.status_code != 200:
-                        body = response.text[:500]
-                        raise TTSError(
-                            f"MiniMax API returned {response.status_code}: {body}"
-                        )
-                    result = response.json()
-                base_resp = result.get("base_resp") or {}
-                status_code = base_resp.get("status_code", 0)
-                if status_code != 0:
-                    msg = base_resp.get("status_msg", "")
-                    trace_id = result.get("trace_id", "")
-                    if status_code in _RETRYABLE_CODES:
-                        raise _RetryableTTSError(
-                            f"MiniMax transient error {status_code}: {msg} "
-                            f"(trace_id={trace_id})"
-                        )
-                    raise TTSError(
-                        f"MiniMax API error {status_code}: {msg} "
-                        f"(trace_id={trace_id})"
-                    )
-                new_voice_id = result.get("voice_id")
-                if not new_voice_id:
-                    raise TTSError(
-                        f"MiniMax voice_design returned no voice_id "
-                        f"(trace_id={result.get('trace_id', '')})"
-                    )
-                trial = result.get("trial_audio")
-                if not trial:
-                    raise TTSError(
-                        f"MiniMax voice_design returned no trial_audio "
-                        f"(trace_id={result.get('trace_id', '')})"
-                    )
-                try:
-                    audio_bytes = bytes.fromhex(trial)
-                except ValueError as e:
-                    raise TTSError(
-                        f"MiniMax returned malformed hex trial audio: {e} "
-                        f"(trace_id={result.get('trace_id', '')})"
-                    ) from e
-                self._save_audio(audio_bytes, output_path)
-                self._log_api("voice_design 返回", status_code=0,
-                              voice_id=new_voice_id,
-                              trial_audio_bytes=len(audio_bytes),
-                              trace_id=result.get("trace_id"))
-                return new_voice_id
-            except _RetryableTTSError as e:
-                last_error = e
-                if attempt < self._max_retries - 1:
-                    wait = 2 ** attempt
-                    print(
-                        f"       [retry {attempt + 1}] MiniMax voice_design "
-                        f"-> wait {wait}s ({type(e).__name__}: {str(e)[:200]})",
-                        file=sys.stderr,
-                    )
-                    await asyncio.sleep(wait)
-            except httpx.HTTPError as e:
-                last_error = e
-                if attempt < self._max_retries - 1:
-                    wait = 2 ** attempt
-                    print(
-                        f"       [retry {attempt + 1}] MiniMax voice_design "
-                        f"-> wait {wait}s ({type(e).__name__}: {str(e)[:200]})",
-                        file=sys.stderr,
-                    )
-                    await asyncio.sleep(wait)
-
-        raise TTSError(
-            f"MiniMax voice_design failed after retries: {last_error}"
-        ) from last_error
-
-    # ---- 音色快速复刻（voice_clone）----
-
-    _CLONE_AUDIO_EXTS = {".mp3", ".m4a", ".wav"}
-    _CLONE_MAX_BYTES = 20 * 1024 * 1024          # ≤20MB
-    _CLONE_MIN_SEC = 10.0                        # voice_clone: ≥10s
-    _CLONE_MAX_SEC = 300.0                       # voice_clone: ≤5min
-    _PROMPT_MAX_SEC = 8.0                        # prompt_audio: <8s
-    _DEMO_MAX_BYTES = 50 * 1024 * 1024           # demo_audio 下载大小上限
-
-    async def upload_voice_file(self, file_path: str,
-                                purpose: str = "voice_clone") -> int:
-        """Upload an audio file for voice cloning (POST /v1/files/upload).
-
-        ``purpose`` is either ``"voice_clone"`` (复刻原始文件, 10s–5min) or
-        ``"prompt_audio"`` (示例音频 <8s). Validates existence, extension,
-        size (≤20MB) and duration locally before uploading.
-
-        Returns:
-            The ``file_id`` (int) for use in :meth:`clone_voice`.
-        """
-        if not self._api_key:
-            raise TTSError(
-                "MINIMAX_API_KEY not set. Pass api_key= or set MINIMAX_API_KEY env var."
-            )
-        path = Path(file_path)
-        if not path.exists():
-            raise TTSError(f"复刻音频不存在: {file_path}")
-        ext = path.suffix.lower()
-        if ext not in self._CLONE_AUDIO_EXTS:
-            raise TTSError(
-                f"复刻音频格式不支持（{ext}），仅支持 mp3/m4a/wav"
-            )
-        size = path.stat().st_size
-        if size > self._CLONE_MAX_BYTES:
-            raise TTSError(
-                f"复刻音频过大（{size // (1024 * 1024)}MB），最大 20MB"
-            )
-        try:
-            duration = get_audio_duration(str(path))
-        except Exception as e:
-            raise TTSError(f"无法读取复刻音频时长: {e}") from e
-        if purpose == "prompt_audio":
-            if duration >= self._PROMPT_MAX_SEC:
-                raise TTSError(
-                    f"示例音频时长 {duration:.1f}s 需小于 8s"
-                )
-        else:
-            if duration < self._CLONE_MIN_SEC or duration > self._CLONE_MAX_SEC:
-                raise TTSError(
-                    f"复刻音频时长 {duration:.1f}s 需在 10s–5min 之间"
-                )
-
-        headers = {
-            "Authorization": f"Bearer {self._api_key}",
-        }
-        self._log_api("files/upload 请求", purpose=purpose,
-                      filename=path.name, size_bytes=size,
-                      duration_s=round(duration, 2))
-        if self._min_interval_sec > 0:
-            await asyncio.to_thread(_global_throttle, self._min_interval_sec)
-
-        last_error: Optional[Exception] = None
-        for attempt in range(self._max_retries):
-            try:
-                with open(path, "rb") as f:
-                    files = {"file": (path.name, f, "application/octet-stream")}
-                    async with async_client(client_factory=httpx.AsyncClient, network_policy=self._network_policy, timeout=300.0) as client:
-                        response = await client.post(
-                            self._upload_url, headers=headers,
-                            data={"purpose": purpose}, files=files,
-                        )
-                        if response.status_code == 429:
-                            raise _RetryableTTSError("MiniMax API rate limited (429)")
-                        if response.status_code != 200:
-                            body = response.text[:500]
-                            raise TTSError(
-                                f"MiniMax API returned {response.status_code}: {body}"
-                            )
-                        result = response.json()
-                base_resp = result.get("base_resp") or {}
-                status_code = base_resp.get("status_code", 0)
-                if status_code != 0:
-                    msg = base_resp.get("status_msg", "")
-                    if status_code in _RETRYABLE_CODES:
-                        raise _RetryableTTSError(
-                            f"MiniMax transient error {status_code}: {msg}"
-                        )
-                    raise TTSError(
-                        f"MiniMax upload error {status_code}: {msg}"
-                    )
-                file_id = (result.get("file") or {}).get("file_id")
-                if not file_id:
-                    raise TTSError("MiniMax upload returned no file_id")
-                self._log_api("files/upload 返回", status_code=0,
-                              file_id=file_id)
-                return int(file_id)
-            except _RetryableTTSError as e:
-                last_error = e
-                if attempt < self._max_retries - 1:
-                    wait = 2 ** attempt
-                    print(
-                        f"       [retry {attempt + 1}] MiniMax upload "
-                        f"-> wait {wait}s ({type(e).__name__}: {str(e)[:200]})"
-                    , file=sys.stderr)
-                    await asyncio.sleep(wait)
-            except httpx.HTTPError as e:
-                last_error = e
-                if attempt < self._max_retries - 1:
-                    wait = 2 ** attempt
-                    print(
-                        f"       [retry {attempt + 1}] MiniMax upload "
-                        f"-> wait {wait}s ({type(e).__name__}: {str(e)[:200]})"
-                    , file=sys.stderr)
-                    await asyncio.sleep(wait)
-
-        raise TTSError(
-            f"MiniMax upload failed after retries: {last_error}"
-        ) from last_error
-
-    async def clone_voice(self, file_id: int, voice_id: Optional[str] = None,
-                          text: Optional[str] = None,
-                          model: Optional[str] = None,
-                          prompt_audio_id: Optional[int] = None,
-                          prompt_text: Optional[str] = None,
-                          language_boost: Optional[str] = None,
-                          text_validation: Optional[str] = None,
-                          accuracy: Optional[float] = None,
-                          need_noise_reduction: bool = False,
-                          need_volume_normalization: bool = False,
-                          output_path: Optional[str] = None) -> str:
-        """Clone a voice from an uploaded file (POST /v1/voice_clone).
-
-        Args:
-            file_id: 复刻音频的 file_id（来自 :meth:`upload_voice_file`）。
-            voice_id: 自定义克隆音色 ID（8-256 位、字母开头、字母数字-_、
-                末位不可为 -/_）；缺省自动生成 "CloneVoice"+时间戳。
-            text: 复刻试听文本（≤1000 字符；试听按 T2A 计费）。提供时
-                ``model`` 必传。
-            model: 试听合成模型（如 "speech-02-hd"）。
-            prompt_audio_id / prompt_text: 可选示例音频（增强相似度）。
-            language_boost: 可选语言增强；默认不传，由 MiniMax 自动判断。
-            text_validation: 复刻样本的预期文本（≤200 字符），用于 ASR
-                相似度校验。
-            accuracy: ASR 相似度阈值 [0, 1]；仅配合 text_validation 使用。
-            need_noise_reduction: 是否对复刻样本开启降噪。
-            need_volume_normalization: 是否对复刻样本开启音量归一化。
-            output_path: 可选——把返回的试听音频（demo_audio 链接）下载到
-                该路径。
-
-        Returns:
-            The cloned ``voice_id`` (usable in T2A synthesis).
-        """
-        if not self._api_key:
-            raise TTSError(
-                "MINIMAX_API_KEY not set. Pass api_key= or set MINIMAX_API_KEY env var."
-            )
-        if not voice_id:
-            voice_id = f"CloneVoice{int(time.time() * 1000)}"
-        if not (8 <= len(voice_id) <= 256):
-            raise TTSError("克隆音色 ID 长度必须在 8–256 位之间")
-        if (not voice_id[0].isalpha()
-                or not all(ch.isalnum() or ch in "-_" for ch in voice_id)
-                or voice_id[-1] in "-_"):
-            raise TTSError("克隆音色 ID 必须以字母开头，仅含字母、数字、-、_，且不能以 - 或 _ 结尾")
-        if bool(prompt_audio_id) != bool(prompt_text and prompt_text.strip()):
-            raise TTSError("增强示例音频和对应文本必须同时提供")
-        if text_validation and len(text_validation) > 200:
-            raise TTSError("音频预期文本不能超过 200 字符")
-        if accuracy is not None and not 0 <= float(accuracy) <= 1:
-            raise TTSError("ASR 相似度阈值必须在 0–1 之间")
-        payload: dict = {"file_id": int(file_id), "voice_id": voice_id}
-        if prompt_audio_id and prompt_text:
-            payload["clone_prompt"] = {
-                "prompt_audio": int(prompt_audio_id),
-                "prompt_text": prompt_text,
-            }
-        if text:
-            if not model:
-                raise TTSError("复刻试听文本（text）提供时必须同时指定 model")
-            payload["text"] = text
-            payload["model"] = model
-        if language_boost:
-            payload["language_boost"] = language_boost
-        if text_validation:
-            payload["text_validation"] = text_validation
-            if accuracy is not None:
-                payload["accuracy"] = float(accuracy)
-        if need_noise_reduction:
-            payload["need_noise_reduction"] = True
-        if need_volume_normalization:
-            payload["need_volume_normalization"] = True
-        self._log_api("voice_clone 请求", file_id=file_id,
-                      voice_id=voice_id,
-                      has_prompt=bool(prompt_audio_id and prompt_text),
-                      text=self._brief_text(text), model=model,
-                      language_boost=language_boost,
-                      has_text_validation=bool(text_validation),
-                      accuracy=accuracy,
-                      need_noise_reduction=need_noise_reduction,
-                      need_volume_normalization=need_volume_normalization)
-
-        headers = {
-            "Authorization": f"Bearer {self._api_key}",
-            "Content-Type": "application/json",
-        }
-        if self._min_interval_sec > 0:
-            await asyncio.to_thread(_global_throttle, self._min_interval_sec)
-
-        last_error: Optional[Exception] = None
-        for attempt in range(self._max_retries):
-            try:
-                async with async_client(client_factory=httpx.AsyncClient, network_policy=self._network_policy, timeout=300.0) as client:
-                    response = await client.post(
-                        self._clone_url, headers=headers, json=payload
-                    )
-                    if response.status_code == 429:
-                        raise _RetryableTTSError("MiniMax API rate limited (429)")
-                    if response.status_code != 200:
-                        body = response.text[:500]
-                        raise TTSError(
-                            f"MiniMax API returned {response.status_code}: {body}"
-                        )
-                    result = response.json()
-                base_resp = result.get("base_resp") or {}
-                status_code = base_resp.get("status_code", 0)
-                if status_code != 0:
-                    msg = base_resp.get("status_msg", "")
-                    if status_code == 2038:
-                        raise TTSError(
-                            "无复刻权限（2038）：请在 MiniMax 平台完成个人/企业认证后重试"
-                        )
-                    if status_code in _RETRYABLE_CODES:
-                        raise _RetryableTTSError(
-                            f"MiniMax transient error {status_code}: {msg}"
-                        )
-                    raise TTSError(
-                        f"MiniMax clone error {status_code}: {msg}"
-                    )
-                if output_path:
-                    demo = result.get("demo_audio")
-                    if not demo:
-                        raise TTSError(
-                            f"MiniMax clone returned no demo_audio "
-                            f"(trace_id={result.get('trace_id', '')})"
-                        )
-                    await self._download_demo_audio(demo, output_path)
-                self._log_api("voice_clone 返回", status_code=0,
-                              voice_id=voice_id,
-                              demo_downloaded=bool(output_path),
-                              trace_id=result.get("trace_id"))
-                return voice_id
-            except _RetryableTTSError as e:
-                last_error = e
-                if attempt < self._max_retries - 1:
-                    wait = 2 ** attempt
-                    print(
-                        f"       [retry {attempt + 1}] MiniMax clone "
-                        f"-> wait {wait}s ({type(e).__name__}: {str(e)[:200]})"
-                    , file=sys.stderr)
-                    await asyncio.sleep(wait)
-            except httpx.HTTPError as e:
-                last_error = e
-                if attempt < self._max_retries - 1:
-                    wait = 2 ** attempt
-                    print(
-                        f"       [retry {attempt + 1}] MiniMax clone "
-                        f"-> wait {wait}s ({type(e).__name__}: {str(e)[:200]})"
-                    , file=sys.stderr)
-                    await asyncio.sleep(wait)
-
-        raise TTSError(
-            f"MiniMax clone failed after retries: {last_error}"
-        ) from last_error
+    async def clone_voice(
+        self,
+        file_id: int,
+        voice_id: Optional[str] = None,
+        text: Optional[str] = None,
+        model: Optional[str] = None,
+        prompt_audio_id: Optional[int] = None,
+        prompt_text: Optional[str] = None,
+        language_boost: Optional[str] = None,
+        text_validation: Optional[str] = None,
+        accuracy: Optional[float] = None,
+        need_noise_reduction: bool = False,
+        need_volume_normalization: bool = False,
+        output_path: Optional[str] = None,
+    ) -> str:
+        """Clone a voice from an uploaded file (POST /v1/voice_clone)."""
+        return await self._voice_client().clone_voice(
+            file_id,
+            voice_id=voice_id,
+            text=text,
+            model=model,
+            prompt_audio_id=prompt_audio_id,
+            prompt_text=prompt_text,
+            language_boost=language_boost,
+            text_validation=text_validation,
+            accuracy=accuracy,
+            need_noise_reduction=need_noise_reduction,
+            need_volume_normalization=need_volume_normalization,
+            output_path=output_path,
+        )
 
     async def _download_demo_audio(self, url: str, output_path: str) -> None:
         """Download the demo_audio URL from MiniMax (size-capped)."""
-        async with async_client(client_factory=httpx.AsyncClient, network_policy=self._network_policy, timeout=180.0) as client:
-            async with client.stream("GET", url) as resp:
-                if resp.status_code != 200:
-                    raise TTSError(
-                        f"试听音频下载失败（HTTP {resp.status_code}）"
-                    )
-                size = 0
-                with open_write(output_path, "wb") as f:
-                    async for chunk in resp.aiter_bytes():
-                        size += len(chunk)
-                        if size > self._DEMO_MAX_BYTES:
-                            raise TTSError(
-                                "试听音频超过 50MB 上限，已中止下载"
-                            )
-                        f.write(chunk)
-                if size < 200:
-                    raise TTSError(
-                        f"试听音频过小（{size} bytes）"
-                    )
-
-    # ---- 音色管理（get_voice / delete_voice）----
+        await self._voice_client().download_demo_audio(url, output_path)
 
     async def get_voices(self) -> list[dict]:
-        """List the USER's own generated voices (POST /v1/get_voice).
-
-        Only the user's cloned (voice_cloning) and designed (voice_generation)
-        voices are returned — the ``system_voice`` array is dropped, and any
-        known system voice IDs are filtered out as a second safeguard.
-
-        Returns:
-            List of ``{"voice_id", "voice_type", "created_time", ...}`` dicts.
-        """
-        if not self._api_key:
-            raise TTSError(
-                "MINIMAX_API_KEY not set. Pass api_key= or set MINIMAX_API_KEY env var."
-            )
-        headers = {
-            "Authorization": f"Bearer {self._api_key}",
-            "Content-Type": "application/json",
-        }
-        if self._min_interval_sec > 0:
-            await asyncio.to_thread(_global_throttle, self._min_interval_sec)
-
-        last_error: Optional[Exception] = None
-        for attempt in range(self._max_retries):
-            try:
-                async with async_client(client_factory=httpx.AsyncClient, network_policy=self._network_policy, timeout=180.0) as client:
-                    response = await client.post(
-                        self._voices_url, headers=headers,
-                        json={"voice_type": "all"}
-                    )
-                    if response.status_code == 429:
-                        raise _RetryableTTSError("MiniMax API rate limited (429)")
-                    if response.status_code != 200:
-                        body = response.text[:500]
-                        raise TTSError(
-                            f"MiniMax API returned {response.status_code}: {body}"
-                        )
-                    result = response.json()
-                base_resp = result.get("base_resp") or {}
-                status_code = base_resp.get("status_code", 0)
-                if status_code != 0:
-                    msg = base_resp.get("status_msg", "")
-                    if status_code in _RETRYABLE_CODES:
-                        raise _RetryableTTSError(
-                            f"MiniMax transient error {status_code}: {msg}"
-                        )
-                    raise TTSError(
-                        f"MiniMax get_voice error {status_code}: {msg}"
-                    )
-                voices: list[dict] = []
-                for vtype in ("voice_cloning", "voice_generation"):
-                    for v in result.get(vtype) or []:
-                        if not isinstance(v, dict) or not v.get("voice_id"):
-                            continue
-                        if v["voice_id"] in _KNOWN_VOICES:
-                            continue  # 系统音色 ID，双保险排除
-                        item = dict(v)
-                        item.setdefault("voice_type", vtype)
-                        voices.append(item)
-                self._log_api("get_voice 返回", status_code=0,
-                              user_voices=len(voices),
-                              system_dropped=len(result.get("system_voice") or []))
-                return voices
-            except _RetryableTTSError as e:
-                last_error = e
-                if attempt < self._max_retries - 1:
-                    wait = 2 ** attempt
-                    print(
-                        f"       [retry {attempt + 1}] MiniMax get_voice "
-                        f"-> wait {wait}s ({type(e).__name__}: {str(e)[:200]})"
-                    , file=sys.stderr)
-                    await asyncio.sleep(wait)
-            except httpx.HTTPError as e:
-                last_error = e
-                if attempt < self._max_retries - 1:
-                    wait = 2 ** attempt
-                    print(
-                        f"       [retry {attempt + 1}] MiniMax get_voice "
-                        f"-> wait {wait}s ({type(e).__name__}: {str(e)[:200]})"
-                    , file=sys.stderr)
-                    await asyncio.sleep(wait)
-
-        raise TTSError(
-            f"MiniMax get_voice failed after retries: {last_error}"
-        ) from last_error
+        """List the user's own generated voices (POST /v1/get_voice)."""
+        return await self._voice_client().get_voices()
 
     async def delete_voice(self, voice_id: str, voice_type: str) -> None:
-        """Delete a user-generated voice (POST /v1/delete_voice).
-
-        Args:
-            voice_id: The voice to delete (cloned or designed).
-            voice_type: ``"voice_cloning"`` or ``"voice_generation"``.
-        """
-        if voice_type not in ("voice_cloning", "voice_generation"):
-            raise TTSError(f"不支持的 voice_type: {voice_type}")
-        if not self._api_key:
-            raise TTSError(
-                "MINIMAX_API_KEY not set. Pass api_key= or set MINIMAX_API_KEY env var."
-            )
-        headers = {
-            "Authorization": f"Bearer {self._api_key}",
-            "Content-Type": "application/json",
-        }
-        if self._min_interval_sec > 0:
-            await asyncio.to_thread(_global_throttle, self._min_interval_sec)
-
-        last_error: Optional[Exception] = None
-        for attempt in range(self._max_retries):
-            try:
-                async with async_client(client_factory=httpx.AsyncClient, network_policy=self._network_policy, timeout=180.0) as client:
-                    response = await client.post(
-                        self._delete_voice_url, headers=headers,
-                        json={"voice_type": voice_type, "voice_id": voice_id}
-                    )
-                    if response.status_code == 429:
-                        raise _RetryableTTSError("MiniMax API rate limited (429)")
-                    if response.status_code != 200:
-                        body = response.text[:500]
-                        raise TTSError(
-                            f"MiniMax API returned {response.status_code}: {body}"
-                        )
-                    result = response.json()
-                base_resp = result.get("base_resp") or {}
-                status_code = base_resp.get("status_code", 0)
-                if status_code != 0:
-                    msg = base_resp.get("status_msg", "")
-                    if status_code in _RETRYABLE_CODES:
-                        raise _RetryableTTSError(
-                            f"MiniMax transient error {status_code}: {msg}"
-                        )
-                    raise TTSError(
-                        f"MiniMax delete_voice error {status_code}: {msg}"
-                    )
-                self._log_api("delete_voice 返回", status_code=0,
-                              voice_id=voice_id)
-                return None
-            except _RetryableTTSError as e:
-                last_error = e
-                if attempt < self._max_retries - 1:
-                    wait = 2 ** attempt
-                    print(
-                        f"       [retry {attempt + 1}] MiniMax delete_voice "
-                        f"-> wait {wait}s ({type(e).__name__}: {str(e)[:200]})"
-                    , file=sys.stderr)
-                    await asyncio.sleep(wait)
-            except httpx.HTTPError as e:
-                last_error = e
-                if attempt < self._max_retries - 1:
-                    wait = 2 ** attempt
-                    print(
-                        f"       [retry {attempt + 1}] MiniMax delete_voice "
-                        f"-> wait {wait}s ({type(e).__name__}: {str(e)[:200]})"
-                    , file=sys.stderr)
-                    await asyncio.sleep(wait)
-
-        raise TTSError(
-            f"MiniMax delete_voice failed after retries: {last_error}"
-        ) from last_error
+        """Delete a user-generated voice (POST /v1/delete_voice)."""
+        await self._voice_client().delete_voice(voice_id, voice_type)
 
     # ---- Internals ----
 
@@ -991,3 +533,52 @@ class MiniMaxTTSAdapter(TTSAdapter):
             )
             for vid, desc in _KNOWN_VOICES.items()
         ]
+
+
+DEFAULT_VOICE_MAP: dict[str, str] = {
+    "default": "Chinese (Mandarin)_Warm_Girl",
+    "female": "Chinese (Mandarin)_Warm_Girl",
+}
+
+
+def evaluate_availability(config, _plugins) -> AvailabilityResult:
+    """Report whether MiniMax API credentials are configured."""
+    if config_text(config, "minimax_api_key"):
+        return True, "config", []
+    return False, "none", ["MiniMax API Key 未配置"]
+
+
+async def check_connection_config(config, *, client_ctx=async_client, **_ignored) -> None:
+    """Probe the MiniMax T2A voice listing endpoint."""
+    probe_only = bool(config.get("probe_only", False))
+    api_key = config_text(config, "minimax_api_key")
+    voice = config_text(config, "minimax_voice")
+    if not api_key or (not probe_only and not voice):
+        raise TTSError("MiniMax API Key 或音色未配置")
+    async with client_ctx(client_factory=httpx.AsyncClient, timeout=120.0) as client:
+        response = await client.post(
+            "https://api.minimaxi.com/v1/get_voice",
+            headers={**bearer_headers(api_key), "Content-Type": "application/json"},
+            json={"voice_type": "all"},
+        )
+    raise_for_probe_status(response, "MiniMax TTS")
+    payload = response.json()
+    base_response = payload.get("base_resp") or {}
+    if int(base_response.get("status_code", 0)) != 0:
+        raise TTSError(f"MiniMax TTS：{base_response.get('status_msg') or '服务不可用'}")
+
+
+TTS_PROVIDER_SPEC = TTSProviderSpec(
+    id="minimax-tts",
+    label="MiniMax",
+    kind="online",
+    adapter_cls=MiniMaxTTSAdapter,
+    requires_verification=True,
+    supports_voice_catalog=True,
+    default_voice_map=DEFAULT_VOICE_MAP,
+    concurrency_cap=8,
+    model_config_key="minimax_model",
+    prepare_text_for_adapter=MiniMaxTTSAdapter.prepare_text,
+    evaluate_availability=evaluate_availability,
+    check_connection=check_connection_config,
+)

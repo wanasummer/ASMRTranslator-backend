@@ -21,6 +21,10 @@ _HARD_CONTINUATIONS = frozenset({
     "fixed_expression_continuation",
 })
 
+# FSMN-VAD applies 100ms lookahead + 400ms lookback and clamps cstart to
+# prev_end, so real 200ms-500ms pauses between adjacent atoms collapse to 0ms.
+_TERMINAL_PUNCT_ATOM_GAP_FLOOR_MS = 100
+
 
 def _acoustic_score(gap_ms: int) -> float:
     """A 200ms gap is evidence; gaps near 700ms are independently strong."""
@@ -208,7 +212,16 @@ class JointDynamicProgrammingPartitioner:
                             regions[atom_end].speech_start_ms
                             - regions[atom_end - 1].speech_end_ms,
                         )
-                        acoustic = _acoustic_score(gap_ms)
+                        is_explicit_terminal = (
+                            "terminal_punctuation" in evidence.reasons
+                            or "quoted_terminal" in evidence.reasons
+                        )
+                        effective_gap_ms = (
+                            max(gap_ms, _TERMINAL_PUNCT_ATOM_GAP_FLOOR_MS)
+                            if is_explicit_terminal
+                            else gap_ms
+                        )
+                        acoustic = _acoustic_score(effective_gap_ms)
                         language = max(
                             evidence.language_score,
                             self.config.unknown_language_floor

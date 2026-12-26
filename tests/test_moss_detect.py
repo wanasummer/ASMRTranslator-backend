@@ -68,6 +68,9 @@ class MossDetectTests(unittest.TestCase):
             self.assertEqual(self.stage.run(DetectStageInput((block,)), directory).blocks, (block,))
         self.client.request.assert_not_called()
         self.assertEqual(native_sentences("「はい！」 次です。"), ("「はい！」 ", "次です。"))
+        self.assertEqual(native_sentences("こんにちは.はい."), ("こんにちは.", "はい."))
+        self.assertEqual(native_sentences("3.5秒です。Dr.Smithが来た。"), ("3.5秒です。", "Dr.Smithが来た。"))
+        self.assertEqual(native_sentences("サンドイッチ...されちゃいましたね"), ("サンドイッチ...されちゃいましたね",))
 
     def test_native_subdivision_without_client_uses_mora_and_assigns_source_block_id(self):
         stage = MossDetectStage(MossDetectConfig(), "in.wav")

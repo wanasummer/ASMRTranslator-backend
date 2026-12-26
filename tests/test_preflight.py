@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -36,55 +37,29 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
                 audio.setsampwidth(2)
                 audio.setframerate(24000)
                 audio.writeframes(b"\0\0" * 80)
-            config = {"ttsBackend": "common-tts", "commonTtsBaseUrl": "http://plugin",
-                "commonTtsManifest": manifest, "commonTtsParameters": {}, "probeOnly": False}
+            config = {"tts_backend": "common-tts", "common_tts_base_url": "http://plugin",
+                "common_tts_manifest": manifest, "common_tts_parameters": {}, "probe_only": False}
             with patch("modules.tts.common_tts_adapter.async_client",
                        side_effect=lambda **_: httpx.AsyncClient(transport=httpx.MockTransport(health))):
                 # Neither a text-only configuration nor a fixed reference implies
                 # that the slicing stage has already produced the original speech.
                 for parameters in ({}, {"reference": str(reference)}):
-                    result = await preflight.run_preflight_check("tts", {**config, "commonTtsParameters": parameters})
+                    result = await preflight.run_preflight_check("tts", {**config, "common_tts_parameters": parameters})
                     self.assertTrue(result.success, result.message)
             with patch("modules.tts.common_tts_adapter.async_client") as network:
                 result = await preflight.run_preflight_check("tts", {**config,
-                    "commonTtsManifest": {**manifest, "execution": {"max_upload_bytes": 1}},
-                    "commonTtsParameters": {"reference": str(reference)}})
+                    "common_tts_manifest": {**manifest, "execution": {"max_upload_bytes": 1}},
+                    "common_tts_parameters": {"reference": str(reference)}})
             self.assertFalse(result.success)
             self.assertIn("max_upload_bytes", result.message)
             network.assert_not_called()
             reference.unlink()
             with patch("modules.tts.common_tts_adapter.async_client") as network:
                 result = await preflight.run_preflight_check("tts", {**config,
-                    "commonTtsParameters": {"reference": str(reference)}})
+                    "common_tts_parameters": {"reference": str(reference)}})
             self.assertFalse(result.success)
             network.assert_not_called()
         self.assertEqual(requests, ["/health", "/health"])
-
-    async def test_index_automatic_mode_does_not_require_uploaded_voice(self):
-        client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={})))
-        with patch("modules.preflight.async_client", return_value=client):
-            result = await preflight.run_preflight_check("tts", {
-                "ttsBackend": "indextts-2.5", "indexTtsBaseUrl": "http://127.0.0.1",
-                "indexTtsPort": 7860, "indexTtsReferenceAudio": "", "indexTtsOptions": {},
-            })
-        self.assertTrue(result.success, result.message)
-
-    async def test_index_fixed_voice_requires_reference(self):
-        result = await preflight.run_preflight_check("tts", {
-            "ttsBackend": "indextts-2.5", "indexTtsOptions": {"voice_source": "reference"},
-        })
-        self.assertFalse(result.success)
-        self.assertIn("固定音色参考", result.message)
-
-    async def test_index_connection_probe_does_not_require_generation_references(self):
-        client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={})))
-        with patch("modules.preflight.async_client", return_value=client):
-            result = await preflight.run_preflight_check("tts", {
-                "ttsBackend": "indextts-2.5", "indexTtsBaseUrl": "http://127.0.0.1",
-                "indexTtsPort": 7860, "indexTtsOptions": {"voice_source": "reference", "emotion_mode": "reference"},
-                "probeOnly": True,
-            })
-        self.assertTrue(result.success, result.message)
 
     async def test_common_tts_connection_probe_does_not_require_workspace_references(self):
         manifest = {
@@ -102,23 +77,23 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
         })))
         with patch("modules.tts.common_tts_adapter.async_client", return_value=client):
             probe = await preflight.run_preflight_check("tts", {
-                "ttsBackend": "common-tts", "commonTtsBaseUrl": "http://127.0.0.1:8004",
-                "commonTtsManifest": manifest, "commonTtsParameters": {"reference_audio": "", "reference_text": ""},
-                "probeOnly": True,
+                "tts_backend": "common-tts", "common_tts_base_url": "http://127.0.0.1:8004",
+                "common_tts_manifest": manifest, "common_tts_parameters": {"reference_audio": "", "reference_text": ""},
+                "probe_only": True,
             })
             self.assertTrue(probe.success, probe.message)
             full = await preflight.run_preflight_check("tts", {
-                "ttsBackend": "common-tts", "commonTtsBaseUrl": "http://127.0.0.1:8004",
-                "commonTtsManifest": manifest, "commonTtsParameters": {"reference_audio": "", "reference_text": ""},
-                "probeOnly": False,
+                "tts_backend": "common-tts", "common_tts_base_url": "http://127.0.0.1:8004",
+                "common_tts_manifest": manifest, "common_tts_parameters": {"reference_audio": "", "reference_text": ""},
+                "probe_only": False,
             })
             self.assertFalse(full.success)
             self.assertIn("reference_audio", full.message)
 
     async def test_subtitles_only_never_checks_tts_services(self):
-        with patch("modules.preflight.edge_tts.list_voices", new_callable=AsyncMock) as voices, \
+        with patch("edge_tts.list_voices", new_callable=AsyncMock) as voices, \
                 patch("modules.preflight.httpx.AsyncClient") as client:
-            result = await preflight.run_preflight_check("tts", {"ttsBackend": "subtitles-only"})
+            result = await preflight.run_preflight_check("tts", {"tts_backend": "subtitles-only"})
         self.assertTrue(result.success)
         voices.assert_not_awaited()
         client.assert_not_called()
@@ -126,7 +101,7 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
     async def test_dispatches_a_supported_check(self):
         probe = AsyncMock()
         with patch.dict(preflight._CHECKS, {"llm": probe}, clear=True):
-            result = await preflight.run_preflight_check("llm", {"llmProvider": "openai"})
+            result = await preflight.run_preflight_check("llm", {"llm_provider": "openai"})
 
         self.assertTrue(result.success)
         self.assertEqual(result.message, "配置正确，服务连接正常")
@@ -142,12 +117,12 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_llm_probe_uses_production_client_contract(self):
         config = {
-            "llmProvider": "anthropic",
-            "llmBaseUrl": "https://api.deepseek.com/anthropic",
-            "llmApiKey": "secret",
-            "llmModel": "deepseek-chat",
-            "ttsBackend": "fish-audio",
-            "fishModel": "s2.1-pro-free",
+            "llm_provider": "anthropic",
+            "llm_base_url": "https://api.deepseek.com/anthropic",
+            "llm_api_key": "secret",
+            "llm_model": "deepseek-chat",
+            "tts_backend": "fish-audio",
+            "fish_model": "s2.1-pro-free",
         }
         with patch("modules.preflight.LLMRuntime") as client_type:
             client_type.return_value.check_connection = AsyncMock(return_value="好")
@@ -160,7 +135,7 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(llm_config.model, "deepseek-chat")
 
     async def test_llm_probe_reports_busy_or_rate_limited_service(self):
-        config = {"llmProvider": "openai", "llmApiKey": "secret", "llmModel": "gemini-3.5-flash"}
+        config = {"llm_provider": "openai", "llm_api_key": "secret", "llm_model": "gemini-3.5-flash"}
         for status, expected in ((503, "暂时繁忙"), (429, "频率或额度上限")):
             with self.subTest(status=status):
                 error = LLMError(f"openai LLM returned {status}")
@@ -186,17 +161,17 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
             return real_async_client(**kwargs)
 
         config = {
-            "asrEngine": "common-asr",
-            "asrBaseUrl": "http://127.0.0.1",
-            "asrPort": 8000,
-            "asrCustomApiKey": "",
+            "asr_engine": "common-asr",
+            "asr_base_url": "http://127.0.0.1",
+            "asr_port": 8000,
+            "asr_custom_api_key": "",
         }
         with patch("modules.preflight.httpx.AsyncClient", side_effect=client_factory):
             await preflight._check_asr(config)
 
     async def test_edge_tts_rejects_an_unknown_selected_voice(self):
-        config = {"ttsBackend": "edge-tts", "edgeVoice": "missing"}
-        with patch("modules.preflight.edge_tts.list_voices", new=AsyncMock(return_value=[
+        config = {"tts_backend": "edge-tts", "edge_voice": "missing"}
+        with patch("edge_tts.list_voices", new=AsyncMock(return_value=[
             {"ShortName": "zh-CN-XiaoxiaoNeural"},
         ])):
             with self.assertRaisesRegex(preflight.PreflightError, "不存在所选音色"):
@@ -218,12 +193,12 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
 
         with patch("modules.preflight.httpx.AsyncClient", side_effect=client_factory):
             await preflight._check_asr({
-                "asrEngine": "qwen-audio-3.1-asr-flash",
-                "qwenAsrApiKey": "qwen-key",
-                "qwenAsrWorkspaceId": "workspace",
+                "asr_engine": "qwen-audio-3.1-asr-flash",
+                "qwen_asr_api_key": "qwen-key",
+                "qwen_asr_workspace_id": "workspace",
             })
-            await preflight._check_asr({"asrEngine": "mimo-asr", "mimoAsrApiKey": "mimo-key"})
-            await preflight._check_asr({"asrEngine": "deepseek-asr", "deepseekAsrApiKey": "ds-key"})
+            await preflight._check_asr({"asr_engine": "mimo-asr", "mimo_asr_api_key": "mimo-key"})
+            await preflight._check_asr({"asr_engine": "deepseek-asr", "deepseek_asr_api_key": "ds-key"})
         self.assertEqual(seen[0][2], "Bearer qwen-key")
         self.assertIn("workspace.cn-beijing.maas.aliyuncs.com", seen[0][0])
         self.assertEqual(seen[1][1], "mimo-key")
@@ -233,8 +208,8 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
     async def test_qwen_asr_requires_workspace_id(self):
         with self.assertRaisesRegex(preflight.PreflightError, "Workspace ID"):
             await preflight._check_asr({
-                "asrEngine": "qwen-audio-3.1-asr-flash",
-                "qwenAsrApiKey": "qwen-key",
+                "asr_engine": "qwen-audio-3.1-asr-flash",
+                "qwen_asr_api_key": "qwen-key",
             })
 
     async def test_fun_asr_does_not_require_workspace_id(self):
@@ -252,9 +227,9 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
 
         with patch("modules.preflight.httpx.AsyncClient", side_effect=client_factory):
             await preflight._check_asr({
-                "asrEngine": "fun-asr",
-                "qwenAsrApiKey": "qwen-key",
-                "qwenAsrWorkspaceId": "",
+                "asr_engine": "fun-asr",
+                "qwen_asr_api_key": "qwen-key",
+                "qwen_asr_workspace_id": "",
             })
 
     async def test_fish_tts_probe_only_does_not_require_a_voice(self):
@@ -270,9 +245,9 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
 
         with patch("modules.preflight.httpx.AsyncClient", side_effect=client_factory):
             await preflight._check_tts({
-                "ttsBackend": "fish-audio",
-                "fishApiKey": "key",
-                "probeOnly": True,
+                "tts_backend": "fish-audio",
+                "fish_api_key": "key",
+                "probe_only": True,
             })
 
     async def test_minimax_tts_probe_only_does_not_require_a_voice(self):
@@ -288,10 +263,28 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
 
         with patch("modules.preflight.httpx.AsyncClient", side_effect=client_factory):
             await preflight._check_tts({
-                "ttsBackend": "minimax-tts",
-                "minimaxApiKey": "key",
-                "probeOnly": True,
+                "tts_backend": "minimax-tts",
+                "minimax_api_key": "key",
+                "probe_only": True,
             })
+
+    async def test_run_preflight_check_accepts_canonical_snake_case_payload(self):
+        real_async_client = httpx.AsyncClient
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            self.assertEqual(str(request.url), "https://api.deepseek.com/models")
+            return httpx.Response(200, json={"data": []})
+
+        def client_factory(**kwargs):
+            kwargs["transport"] = httpx.MockTransport(handler)
+            return real_async_client(**kwargs)
+
+        with patch("modules.preflight.httpx.AsyncClient", side_effect=client_factory):
+            result = await preflight.run_preflight_check("asr", {
+                "asr_engine": "deepseek-asr",
+                "deepseek_asr_api_key": "ds-key",
+            })
+        self.assertTrue(result.success, result.message)
 
     def test_payload_requires_a_config_object(self):
         self.assertEqual(
@@ -311,7 +304,8 @@ class PreflightProtocolTests(unittest.TestCase):
             print('[llm-http-error] {"status":503}')
             return {"success": False, "message": "大模型服务暂时繁忙（HTTP 503）"}
 
-        with patch.object(sys, "argv", ["main.py", "--preflight"]), \
+        with patch.dict(os.environ), \
+             patch.object(sys, "argv", ["main.py", "--preflight"]), \
              patch.object(sys, "stdin", io.StringIO('{"service":"llm","config":{}}')), \
              patch("modules.preflight.run_preflight_payload", side_effect=fake_check), \
              contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):

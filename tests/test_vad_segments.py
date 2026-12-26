@@ -13,7 +13,11 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 from modules.vad.models import SpeechRegion
-from modules.vad.segments import optimize_asmr_segments, split_long_segment
+from modules.vad.segments import (
+    find_energy_valley,
+    optimize_asmr_segments,
+    split_long_segment,
+)
 
 
 def _region(start, end):
@@ -34,18 +38,81 @@ class SplitLongSegmentTest(unittest.TestCase):
     def test_offset_under_max_unchanged(self):
         self.assertEqual(_spans(split_long_segment(_region(30, 45))), [(30.0, 45.0)])
 
-    def test_over_max_split_into_overlapping_windows(self):
-        # 25 s → 10 s windows stepping 9 s (1 s overlap), last clamped.
+    def test_over_max_split_balanced_contiguous(self):
+        # 25 s with max_sec=15 → 2 equal halves of 12.5 s (no stub tail).
         self.assertEqual(
             _spans(split_long_segment(_region(0, 25))),
-            [(0.0, 10.0), (9.0, 19.0), (18.0, 25.0)],
+            [(0.0, 12.5), (12.5, 25.0)],
         )
 
     def test_over_max_split_offset(self):
         self.assertEqual(
             _spans(split_long_segment(_region(30, 50))),
-            [(30.0, 40.0), (39.0, 49.0), (48.0, 50.0)],
+            [(30.0, 40.0), (40.0, 50.0)],
         )
+
+    def test_60s_splits_into_three_even_parts(self):
+        self.assertEqual(
+            _spans(split_long_segment(_region(0, 60), max_sec=25.0)),
+            [(0.0, 20.0), (20.0, 40.0), (40.0, 60.0)],
+        )
+
+    def test_cut_finder_shifts_cut_and_respects_hard_max(self):
+        # 40 s → nominal cut 20.0, valley at 21.5 within [17.0, 23.0].
+        out = split_long_segment(
+            _region(0, 40),
+            max_sec=25.0,
+            hard_max_sec=30.0,
+            valley_search_sec=3.0,
+            cut_finder=lambda target, lo, hi: 21.5,
+        )
+        self.assertEqual(_spans(out), [(0.0, 21.5), (21.5, 40.0)])
+
+        # Extreme suggestion outside hard max gets clamped so no piece > 30s.
+        clamped = split_long_segment(
+            _region(0, 40),
+            max_sec=25.0,
+            hard_max_sec=30.0,
+            valley_search_sec=3.0,
+            cut_finder=lambda target, lo, hi: 39.0,
+        )
+        self.assertEqual(_spans(clamped), [(0.0, 23.0), (23.0, 40.0)])
+        self.assertTrue(all(r.duration <= 30.0 for r in clamped))
+
+
+class FindEnergyValleyTest(unittest.TestCase):
+    def test_finds_offset_quiet_valley(self):
+        sr = 100
+        # 30s of loud signal (amp 0.8), quiet valley around 21.2s–21.8s (amp 0.02).
+        # The distance tie-breaker picks the side of the flat valley closest to target (20.0s).
+        samples = [0.8] * (30 * sr)
+        for i in range(int(21.2 * sr), int(21.8 * sr)):
+            samples[i] = 0.02
+        cut = find_energy_valley(samples, sr, target_sec=20.0, search_start_sec=17.0, search_end_sec=23.0)
+        self.assertGreaterEqual(cut, 21.2)
+        self.assertLessEqual(cut, 21.8)
+
+    def test_flat_signal_picks_target(self):
+        sr = 100
+        samples = [0.3] * (30 * sr)
+        cut = find_energy_valley(samples, sr, target_sec=20.0, search_start_sec=17.0, search_end_sec=23.0)
+        self.assertAlmostEqual(cut, 20.0, delta=0.05)
+
+
+class LazyValleyLoaderTest(unittest.TestCase):
+    def test_stage_does_not_load_audio_when_all_regions_fit(self):
+        from unittest import mock
+        from modules.vad import stage as vad_stage
+
+        with mock.patch("modules.vad.native.load_wav_16k_mono") as loader:
+            finder = vad_stage._make_lazy_valley_finder("unused.wav")
+            out = optimize_asmr_segments(
+                [_region(0, 10), _region(15, 22)],
+                padding_sec=0.0,
+                cut_finder=finder,
+            )
+        self.assertEqual(_spans(out), [(0.0, 10.0), (15.0, 22.0)])
+        loader.assert_not_called()
 
 
 class OptimizeAsmrSegmentsTest(unittest.TestCase):
@@ -107,7 +174,7 @@ class OptimizeAsmrSegmentsTest(unittest.TestCase):
             target_min_sec=6.0, target_max_sec=25.0, max_sec=25.0,
             padding_sec=0.0,
         )
-        self.assertEqual(_spans(out), [(0.0, 20.0), (19.0, 27.0)])
+        self.assertEqual(_spans(out), [(0.0, 13.5), (13.5, 27.0)])
 
     def test_greedy_continues_beyond_target_min(self):
         # Reaching the minimum does not stop nearby regions fitting the target.
@@ -122,12 +189,11 @@ class OptimizeAsmrSegmentsTest(unittest.TestCase):
         self.assertEqual(_spans(out), [(0.0, 25.0), (25.0, 33.0)])
 
     def test_long_region_split_after_merge(self):
-        # A 30 s span exceeds the default 25 s max → split into 20 s windows
-        # (1 s overlap → step 19 s).
+        # A 30 s span exceeds the default 25 s max → balanced halves (15 s + 15 s).
         out = optimize_asmr_segments([_region(0, 30)], padding_sec=0.0)
         self.assertEqual(
             _spans(out),
-            [(0.0, 20.0), (19.0, 30.0)],
+            [(0.0, 15.0), (15.0, 30.0)],
         )
 
     def test_default_max_sec_keeps_25s_span(self):
@@ -161,7 +227,7 @@ class OptimizeAsmrSegmentsTest(unittest.TestCase):
         out = optimize_asmr_segments([_region(0, 30)], padding_sec=0.4)
         self.assertEqual(
             _spans(out),
-            [(0.0, 20.4), (18.6, 30.4)],
+            [(0.0, 15.4), (14.6, 30.4)],
         )
 
     def test_empty_input(self):
